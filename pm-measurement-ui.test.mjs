@@ -20,7 +20,7 @@ function extractFunction(src, name) {
 }
 
 const html = fs.readFileSync(new URL('./PM_Task-js_1.0.html', import.meta.url), 'utf8');
-for (const name of ['pmIsPdMYes_', 'pmLegacyDoneValue_', 'pmTaskDoneState_', 'pmPhotoSuccess_', 'pmTaskEndErrors_', 'pmPhotoKey_', 'pmMergePhotos_', 'pmParsePoints_', 'pmParseLabels_', 'pmNumericValue_', 'pmAggregate_', 'pmPointOutOfLimit_', 'pmInspectionResult_', 'pmMeasurementErrors_', 'pmMeasurementSummary_', 'checkPdMLimit', 'buildPdMRows_', 'PdMData_empty_or_not', 'pmTaskPayload_', 'pmMeasurementTotals_', 'pmTaskCheckboxState_', 'pmUploadPendingPhotos_', 'pmApplyUploadedPhotos_', 'findMissingMandatoryValueRows']) {
+for (const name of ['pmIsPdMYes_', 'pmLegacyDoneValue_', 'pmTaskDoneState_', 'pmPhotoSuccess_', 'pmTaskEndErrors_', 'pmPhotoKey_', 'pmMergePhotos_', 'pmParsePoints_', 'pmParseLabels_', 'pmNumericValue_', 'pmAggregate_', 'pmPointOutOfLimit_', 'pmInspectionResult_', 'pmMeasurementErrors_', 'pmMeasurementSummary_', 'checkPdMLimit', 'buildPdMRows_', 'PdMData_empty_or_not', 'pmTaskPayload_', 'pmMeasurementTotals_', 'pmTaskCheckboxState_', 'pmUploadPendingPhotos_', 'pmParseDataUrl_', 'pmResolvePendingPhoto_', 'pmApplyUploadedPhotos_', 'pmSyncUploadedPhotosInPlace_', 'pmSaveMeasurementToRow_', 'findMissingMandatoryValueRows']) {
   const fn = (() => { try { return extractFunction(html, name); } catch (e) { return null; } })();
   (0, eval)(fn || `function ${name}(){ throw new Error("${name} not found in PM_Task-js_1.0.html"); }`);
 }
@@ -352,4 +352,103 @@ test('有测量配置的 PdM 任务不再要求旧数值输入', () => {
 
 test('前端测点解析兼容中文逗号', () => {
   assert.deepEqual(pmParsePoints_('S1，S2,S3').map((p) => p.code), ['S1', 'S2', 'S3']);
+});
+
+test('测量保存原地更新数据与摘要，不触发整行重绘且保留 pendingPhoto', () => {
+  let redrawCount = 0;
+  let dataSetCount = 0;
+  const summaryEl = { textContent: 'S1 —' };
+  const rowData = {
+    'Task No': '6AX-08 - PdM',
+    'Measurement Points': 'S1',
+    pendingPhoto: { name: 'a.jpg', mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,AAA' },
+  };
+  const fakeRow = {
+    data(v) {
+      if (arguments.length > 0) { dataSetCount++; return fakeRow; }
+      return rowData;
+    },
+    draw() { redrawCount++; return fakeRow; },
+    node() {
+      return {
+        querySelector(sel) {
+          return sel === '.measure-btn' ? { previousElementSibling: summaryEl } : null;
+        },
+      };
+    },
+  };
+  pmSaveMeasurementToRow_(fakeRow, [{ point: 'S1', value: 0.016, unit: '%' }], '正常');
+  assert.equal(dataSetCount, 0);
+  assert.equal(redrawCount, 0);
+  assert.equal(summaryEl.textContent, 'S1 0.016');
+  assert.deepEqual(rowData.measurements, [{ point: 'S1', value: 0.016, unit: '%' }]);
+  assert.equal(rowData.note, '正常');
+  assert.equal(rowData.pendingPhoto.name, 'a.jpg');
+});
+
+test('DOM file 丢失时从 rowData.pendingPhoto 或未上传 imageContent 收集待上传照片', () => {
+  const fromPendingFile = pmResolvePendingPhoto_({
+    'Task No': '6AX-08',
+    pendingPhoto: { file: { size: 123, name: 'cam.jpg', type: 'image/jpeg' }, name: 'cam.jpg', mimeType: 'image/jpeg' },
+  }, undefined, 'PM01');
+  assert.equal(fromPendingFile.kind, 'file');
+  assert.equal(fromPendingFile.imageName, 'PM01_6AX-08_cam.jpg');
+
+  const fromPendingDataUrl = pmResolvePendingPhoto_({
+    'Task No': '6AX-09',
+    pendingPhoto: { name: 'cam.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,iVBORw==' },
+  }, undefined, 'PM01');
+  assert.equal(fromPendingDataUrl.kind, 'base64');
+  assert.equal(fromPendingDataUrl.base64Image, 'iVBORw==');
+  assert.equal(fromPendingDataUrl.mimeType, 'image/png');
+
+  const fromImageContentFallback = pmResolvePendingPhoto_({
+    'Task No': '6AX-10',
+    imageContent: 'data:image/jpeg;base64,/9j/4AAQ',
+  }, undefined, 'PM01');
+  assert.equal(fromImageContentFallback.kind, 'base64');
+  assert.equal(fromImageContentFallback.base64Image, '/9j/4AAQ');
+
+  // 已上传成功且无 pendingPhoto 时不再重复上传 imageContent
+  const alreadyUploaded = pmResolvePendingPhoto_({
+    'Task No': '6AX-10',
+    imageContent: 'data:image/jpeg;base64,/9j/4AAQ',
+    photos: [{ fileId: 'F1', name: 'PM01_6AX-10_photo.jpg', status: 'success' }],
+  }, undefined, 'PM01');
+  assert.equal(alreadyUploaded, null);
+});
+
+test('pmUploadPendingPhotos_ 支持直接传入 base64 列表并返回 uploadedIndices', async () => {
+  const images = [{ taskIndex: 0, imageName: 'PM01_6AX-08_a.jpg', mimeType: 'image/jpeg', base64Image: 'AAA' }];
+  const task = [{ photos: [], image: '无图片' }];
+  const res = await pmUploadPendingPhotos_(images, [], task, async () => 'FILE_BASE64', '2026-11-27 16:30:00');
+  assert.equal(res.uploaded, 1);
+  assert.deepEqual(res.uploadedIndices, [0]);
+  assert.equal(task[0].photos[0].fileId, 'FILE_BASE64');
+  assert.equal(task[0].photos[0].status, 'success');
+});
+
+test('原地回写已上传照片仅清理已成功行的 pendingPhoto 与文件框', () => {
+  const inputOk = { value: 'C:\\fakepath\\a.jpg' };
+  const inputFail = { value: 'C:\\fakepath\\b.jpg' };
+  const rowOk = { 'Task No': 'T1', pendingPhoto: { name: 'a.jpg' }, photos: [] };
+  const rowFail = { 'Task No': 'T2', pendingPhoto: { name: 'b.jpg' }, photos: [] };
+  pmSyncUploadedPhotosInPlace_(rowOk, { photos: [{ fileId: 'F1', status: 'success' }], image: '见文件夹' }, { querySelector: () => inputOk }, true);
+  pmSyncUploadedPhotosInPlace_(rowFail, { photos: [], image: '无图片' }, { querySelector: () => inputFail }, false);
+  assert.equal(rowOk.photos[0].fileId, 'F1');
+  assert.equal(rowOk.pendingPhoto, undefined);
+  assert.equal(inputOk.value, '');
+  assert.equal(rowFail.pendingPhoto.name, 'b.jpg');
+  assert.equal(inputFail.value, 'C:\\fakepath\\b.jpg');
+});
+
+test('草稿保存兼容多点测量行空文本且不序列化 pendingPhoto，确认页快照剔除临时照片字段', () => {
+  const src = fs.readFileSync(new URL('./PM_Task-js_1.0.html', import.meta.url), 'utf8');
+  const iDraft = src.indexOf('$("#Submit_wo_End").on("click"');
+  const iDraftEnd = src.indexOf('function getWeekNumber', iDraft);
+  const draftSlice = src.slice(iDraft, iDraftEnd);
+  assert.ok(draftSlice.includes("$(row).find('input[type=\"text\"]').val() || ''"), '草稿保存应兼容无文本框的多点测量行');
+  assert.ok(draftSlice.includes('pendingPhoto: _pendingPhoto'), '草稿保存应剔除 pendingPhoto');
+  assert.ok(draftSlice.includes('pmSyncUploadedPhotosInPlace_'), '草稿保存应原地回写已上传照片');
+  assert.ok(src.includes('const { imageContent, pendingPhoto, ...cleanRowData } = rowData;'), '确认页快照应剔除 imageContent 与 pendingPhoto');
 });
