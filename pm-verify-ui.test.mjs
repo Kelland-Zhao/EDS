@@ -155,14 +155,14 @@ test('pmVerifyBadgeHtml_: 不合格 → 红色徽章+原因（转义）', () => 
 });
 
 // ===== 6. pmVerifyCellHtml_ =====
-test('pmVerifyCellHtml_: 技术员行 → NA/不适用提示', () => {
+test('pmVerifyCellHtml_: 技术员行 → 免验/Exempt 提示', () => {
   const row = { Resource: '技术员/IDL', taskStatus: true };
   const html = pmVerifyCellHtml_(row, null, 'PM-001');
-  assert.ok(html.includes('NA'));
-  assert.ok(html.includes('不适用'));
-  // 混合资源（含技术员）同样不适用
+  assert.ok(html.includes('免验'));
+  assert.ok(html.includes('Exempt'));
+  // 混合资源（含技术员）同样免验
   const mixed = { Resource: '操作员+技术员', taskStatus: true };
-  assert.ok(pmVerifyCellHtml_(mixed, null, 'PM-001').includes('不适用'));
+  assert.ok(pmVerifyCellHtml_(mixed, null, 'PM-001').includes('免验'));
 });
 
 test('pmVerifyCellHtml_: 资源为空 → 空（未知不误标 NA）', () => {

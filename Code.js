@@ -4645,9 +4645,34 @@ function pmTaskEndErrors_(tasks) {
   var errors = [];
   (tasks || []).forEach(function (task, index) {
     if (!task) return;
+    var taskNo = task["Task No"] === null || task["Task No"] === undefined ? "" : String(task["Task No"]);
+    var isNA = task.notApplicable === true || task.notApplicable === "true";
+    if (isNA) {
+      var allowNA = task["Allow NA"] === null || task["Allow NA"] === undefined
+        ? ""
+        : String(task["Allow NA"]).trim().toUpperCase();
+      var naReason = task.naReason === null || task.naReason === undefined
+        ? ""
+        : String(task.naReason).trim();
+      if (allowNA !== "Y") {
+        errors.push({
+          row: index + 1,
+          taskNo: taskNo,
+          field: "NA",
+          message: "该任务不允许标记为不适用 / Task cannot be marked N/A"
+        });
+      } else if (naReason === "") {
+        errors.push({
+          row: index + 1,
+          taskNo: taskNo,
+          field: "NAReason",
+          message: "标记不适用需填写原因 / N/A reason required"
+        });
+      }
+      return;
+    }
     var state = pmTaskDoneState_(task);
     if (!state.done) return;
-    var taskNo = task["Task No"] === null || task["Task No"] === undefined ? "" : String(task["Task No"]);
     var photoRequired = task["Photo Required"] === null || task["Photo Required"] === undefined
       ? ""
       : String(task["Photo Required"]).trim().toUpperCase();
@@ -4821,6 +4846,14 @@ function pmMeasurementErrors_(task) {
 function pmPrepareMeasurementResults_(tasks) {
   (tasks || []).forEach(function (task) {
     if (!task) return;
+    if (task.notApplicable === true || task.notApplicable === "true") {
+      task.taskStatus = false;
+      task["Task Status"] = false;
+      task.measurements = [];
+      delete task.measurementTotal;
+      delete task.inspectionResult;
+      return;
+    }
     var points = pmParsePoints_(task["Measurement Points"]);
     if (points.length === 0) return;
     var values = (Array.isArray(task.measurements) ? task.measurements : []).map(function (item) {
@@ -6042,15 +6075,18 @@ function setupReportFormat(sheet, reportData) {
                 task["Task No"] || task["任务编号"] || `Task ${index + 1}`;
               const taskDesc =
                 task["Task Description"] || task["任务描述"] || "";
-              const taskStatus =
-                task.taskStatus === true || task["Task Status"] === true
+              const isNA = task.notApplicable === true || task.notApplicable === "true";
+              const taskStatus = isNA
+                ? "不适用 / N/A"
+                : (task.taskStatus === true || task["Task Status"] === true
                   ? "✓ 已完成"
-                  : "✗ 未完成";
-              const taskNotes =
-                task.valueAndNote ||
-                task["数值记录&备注"] ||
-                task["备注"] ||
-                "";
+                  : "✗ 未完成");
+              const taskNotes = isNA
+                ? ("不适用: " + (task.naReason || ""))
+                : (task.valueAndNote ||
+                  task["数值记录&备注"] ||
+                  task["备注"] ||
+                  "");
               // 只从执行人员字段提取执行人员信息
               const taskResource = task["执行人员"] || "N/A";
               taskTableData.push([
@@ -6095,15 +6131,18 @@ function setupReportFormat(sheet, reportData) {
                   task["Task No"] || task["任务编号"] || `Task ${index + 1}`;
                 const taskDesc =
                   task["Task Description"] || task["任务描述"] || "";
-                const taskStatus =
-                  task.taskStatus === true || task["Task Status"] === true
+                const isNA = task.notApplicable === true || task.notApplicable === "true";
+                const taskStatus = isNA
+                  ? "不适用 / N/A"
+                  : (task.taskStatus === true || task["Task Status"] === true
                     ? "✓ 已完成"
-                    : "✗ 未完成";
-                const taskNotes =
-                  task.valueAndNote ||
-                  task["数值记录&备注"] ||
-                  task["备注"] ||
-                  "";
+                    : "✗ 未完成");
+                const taskNotes = isNA
+                  ? ("不适用: " + (task.naReason || ""))
+                  : (task.valueAndNote ||
+                    task["数值记录&备注"] ||
+                    task["备注"] ||
+                    "");
                 // 只从执行人员字段提取执行人员信息
                 const taskResource = task["执行人员"] || "N/A";
                 taskTableData.push([
@@ -6172,10 +6211,14 @@ function setupReportFormat(sheet, reportData) {
           sheet.setRowHeight(currentRow, 25); // 短内容使用标准行高
         }
 
-        // 根据完成状态设置行颜色（检查状态列是否包含"已完成"）
+        // 根据完成状态设置行颜色（检查状态列是否包含"已完成"/"不适用"/"未完成"）
         const statusText =
           rowData.length > 3 ? (rowData[3] || "").toString() : "";
-        if (statusText.includes("已完成") || statusText.includes("✓")) {
+        if (statusText.includes("不适用") || statusText.includes("N/A")) {
+          sheet
+            .getRange(currentRow, 1, 1, Math.min(rowData.length, 5))
+            .setBackground("#e9ecef"); // 浅灰色表示不适用
+        } else if (statusText.includes("已完成") || statusText.includes("✓")) {
           sheet
             .getRange(currentRow, 1, 1, Math.min(rowData.length, 5))
             .setBackground("#d4edda"); // 浅绿色表示已完成
@@ -6190,6 +6233,7 @@ function setupReportFormat(sheet, reportData) {
 
       // 添加任务统计信息
       let completedTasks = 0;
+      let naTasks = 0;
       let totalTasks = taskTableData.length - 1; // 减去表头行
 
       // 统计完成状态（从第二行开始，跳过表头）
@@ -6197,14 +6241,17 @@ function setupReportFormat(sheet, reportData) {
         const rowData = taskTableData[rowIndex];
         const statusText =
           rowData.length > 3 ? (rowData[3] || "").toString() : "";
-        if (statusText.includes("已完成") || statusText.includes("✓")) {
+        if (statusText.includes("不适用") || statusText.includes("N/A")) {
+          naTasks++;
+        } else if (statusText.includes("已完成") || statusText.includes("✓")) {
           completedTasks++;
         }
       }
 
-      const incompleteTasks = totalTasks - completedTasks;
+      const applicableTasks = Math.max(0, totalTasks - naTasks);
+      const incompleteTasks = Math.max(0, applicableTasks - completedTasks);
       const completionRate =
-        totalTasks > 0 ? ((completedTasks / totalTasks) * 100).toFixed(1) : "0";
+        applicableTasks > 0 ? ((completedTasks / applicableTasks) * 100).toFixed(1) : "100.0";
 
       currentRow++; // 空行
       sheet
@@ -6238,6 +6285,15 @@ function setupReportFormat(sheet, reportData) {
         .setFontWeight("bold");
       sheet.getRange(currentRow, 4).setValue(`${completionRate}%`);
       currentRow++;
+
+      if (naTasks > 0) {
+        sheet
+          .getRange(currentRow, 1)
+          .setValue("不适用 / N/A:")
+          .setFontWeight("bold");
+        sheet.getRange(currentRow, 2).setValue(naTasks);
+        currentRow++;
+      }
     } else {
       // 如果没有任务明细数据
       console.log("No task table data available");

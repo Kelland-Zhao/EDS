@@ -44,6 +44,54 @@
     return String(task && task['Photo Required'] || '').trim().toUpperCase() === 'Y';
   }
 
+  function pmAllowNA_(task) {
+    return String(task && task['Allow NA'] || '').trim().toUpperCase() === 'Y';
+  }
+
+  function pmIsNotApplicable_(task) {
+    return Boolean(task && (task.notApplicable === true || task.notApplicable === 'true'));
+  }
+
+  function pmNaReasonText_(task) {
+    return task && task.naReason !== null && task.naReason !== undefined ? String(task.naReason).trim() : '';
+  }
+
+  function pmCollectNaTasks_(tasks) {
+    const result = [];
+    (tasks || []).forEach((task, index) => {
+      if (!task || !(task.notApplicable === true || task.notApplicable === 'true')) return;
+      result.push({
+        row: index + 1,
+        taskNo: task['Task No'] === null || task['Task No'] === undefined ? '' : String(task['Task No']),
+        taskDescription: task['Task Description'] === null || task['Task Description'] === undefined ? '' : String(task['Task Description']),
+        naReason: task.naReason === null || task.naReason === undefined ? '' : String(task.naReason).trim()
+      });
+    });
+    return result;
+  }
+
+  function pmNaReviewHtml_(naTasks) {
+    const list = Array.isArray(naTasks) ? naTasks : [];
+    if (list.length === 0) return '';
+    const items = list.map((item) => {
+      const no = pmEscapeTaskHtml_(item.taskNo || ('第' + item.row + '行'));
+      const reason = pmEscapeTaskHtml_(item.naReason || '（未填原因）');
+      return `<div style="padding:4px 6px;margin-top:4px;background:#fff;border:1px solid #f0d599;border-radius:4px;"><strong>${no}</strong>：${reason}</div>`;
+    }).join('');
+    return `<div style="text-align:left;background:#fff8e6;border:1px solid #f0ad4e;border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:12px;max-height:160px;overflow-y:auto;">`
+      + `<div style="font-weight:700;color:#9a5b00;">本次标记「不适用（N/A）」条目复核（共 ${list.length} 项）：</div>`
+      + items
+      + `<div style="color:#6c757d;font-size:11px;margin-top:4px;">以上条目不计入未完成数且不写入 PdM 底表，请确认适用性判断合理。</div>`
+      + `</div>`;
+  }
+
+  function pmFormatNaConfirmSummary_(naTasks) {
+    const list = Array.isArray(naTasks) ? naTasks : [];
+    if (list.length === 0) return '';
+    const parts = list.map((item) => `${item.taskNo || ('R' + item.row)}(${item.naReason || ''})`);
+    return `|N/A(${list.length}):${parts.join(';')}`;
+  }
+
   function pmPhotoSuccess_(task) {
     const photos = task && Array.isArray(task.photos) ? task.photos : [];
     return photos.some((photo) => String(photo && photo.status || '').trim() === 'success');
@@ -54,9 +102,24 @@
     const errors = [];
     (tasks || []).forEach((task, index) => {
       if (!task) return;
+      const taskNo = task['Task No'] === null || task['Task No'] === undefined ? '' : String(task['Task No']);
+      const isNA = task.notApplicable === true || task.notApplicable === 'true';
+      if (isNA) {
+        const allowNA = task['Allow NA'] === null || task['Allow NA'] === undefined
+          ? ''
+          : String(task['Allow NA']).trim().toUpperCase();
+        const naReason = task.naReason === null || task.naReason === undefined
+          ? ''
+          : String(task.naReason).trim();
+        if (allowNA !== 'Y') {
+          errors.push({ row: index + 1, taskNo: taskNo, field: 'NA', message: '该任务不允许标记为不适用 / Task cannot be marked N/A' });
+        } else if (naReason === '') {
+          errors.push({ row: index + 1, taskNo: taskNo, field: 'NAReason', message: '标记不适用需填写原因 / N/A reason required' });
+        }
+        return;
+      }
       const state = pmTaskDoneState_(task);
       if (!state.done) return;
-      const taskNo = task['Task No'] === null || task['Task No'] === undefined ? '' : String(task['Task No']);
       const photoRequired = task['Photo Required'] === null || task['Photo Required'] === undefined
         ? ''
         : String(task['Photo Required']).trim().toUpperCase();
@@ -104,20 +167,37 @@
     return list.slice(0, 3);
   }
 
-  // 结束载荷白名单：保留测量配置、读数与异常措施，丢弃 base64 等临时字段
+  // 结束载荷白名单：保留测量配置、读数、异常措施与 N/A 标记，丢弃 base64 等临时字段
   function pmTaskPayload_(rowData, taskStatus, valueAndNote, existingPhotos) {
     const source = rowData || {};
     const fields = [
       'MachineType', 'Task No', 'Resource', 'Frecuency', 'Section', 'Function', 'Task Description',
       '执行人员', 'Unit', 'Component', 'Logic', 'TagName', 'LL Limited', 'HH Limited',
-      'PdM?', 'Photo Required', 'Task Status',
+      'PdM?', 'Photo Required', 'Allow NA', 'Task Status',
       'Measurement Points', 'Point Labels', 'Measurement Unit',
-      'measurements', 'note'
+      'measurements', 'note', 'notApplicable', 'naReason'
     ];
     const payload = {};
     fields.forEach((field) => {
       if (source[field] !== undefined) payload[field] = source[field];
     });
+    const isNA = source.notApplicable === true || source.notApplicable === 'true';
+    const naReason = isNA && source.naReason !== null && source.naReason !== undefined
+      ? String(source.naReason).trim()
+      : '';
+    if (isNA) {
+      payload.notApplicable = true;
+      payload.naReason = naReason;
+      payload.taskStatus = false;
+      payload['Task Status'] = false;
+      payload.valueAndNote = '';
+      payload.measurements = [];
+      payload.photos = [];
+      payload.image = '无图片';
+      return payload;
+    }
+    delete payload.notApplicable;
+    delete payload.naReason;
     payload.taskStatus = taskStatus;
     payload.valueAndNote = valueAndNote;
     const legacyDone = pmLegacyDoneValue_(source['Task Status']);
@@ -130,6 +210,7 @@
   // 客户端预计算 Total / 结果，供结束后的确认页快照使用（后端仍会重算）
   function pmMeasurementTotals_(task) {
     const source = task || {};
+    if (source.notApplicable === true || source.notApplicable === 'true') return {};
     if (pmParsePoints_(source['Measurement Points']).length === 0) return {};
     const measurements = Array.isArray(source.measurements) ? source.measurements : [];
     const values = measurements.map((item) => item && item.value);
@@ -273,6 +354,161 @@
       if (summaryEl) summaryEl.textContent = pmMeasurementSummary_(task);
     }
     return task;
+  }
+
+  function pmRenderTaskDescriptionCell_(data, row) {
+    const required = pmPhotoRequired_(row);
+    const allowNA = pmAllowNA_(row);
+    const isNA = pmIsNotApplicable_(row);
+    if (!required && !allowNA && !isNA) return data;
+    const badges = [];
+    if (required && !isNA) {
+      badges.push('<span class="badge bg-danger pm-photo-required">必须提交照片<br>Photo required</span>');
+    }
+    if (allowNA) {
+      badges.push('<span class="badge pm-allow-na-badge">允许 N/A / Allow N/A</span>');
+    }
+    const prefix = badges.length > 0 ? badges.join(' ') + '<br>' : '';
+    return prefix + '<span class="pm-task-desc-text">' + pmEscapeTaskHtml_(data) + '</span>';
+  }
+
+  function pmRenderTaskStatusCell_(row, isEditable, locked) {
+    const isNA = pmIsNotApplicable_(row);
+    if (isNA) {
+      const reason = pmEscapeTaskHtml_(pmNaReasonText_(row));
+      const undoBtn = (isEditable && !locked)
+        ? '<button type="button" class="btn btn-outline-secondary btn-sm pm-undo-na-btn">撤销 / Undo</button>'
+        : '';
+      return '<input class="form-check-input" type="checkbox" value="" style="display:none;" disabled>'
+        + '<span class="pm-na-badge">不适用 / N/A</span>'
+        + (reason ? '<div class="pm-na-reason-text">' + reason + '</div>' : '')
+        + undoBtn;
+    }
+    const state = pmTaskCheckboxState_(row);
+    const conflictBadge = state.conflict
+      ? '<br><span style="display:inline-block;margin-top:2px;padding:1px 4px;border-radius:3px;background:#f0ad4e;color:#fff;font-size:10px;">待核实</span>'
+      : '';
+    const markNaBtn = (isEditable && !locked && pmAllowNA_(row))
+      ? '<br><button type="button" class="btn btn-outline-warning btn-sm pm-mark-na-btn">标为不适用 / N/A</button>'
+      : '';
+    return `<input class="form-check-input" type="checkbox" value="" style="border: 2px solid #696969; width: 24px; height: 24px; cursor: pointer;" ${state.checked ? 'checked' : ''} ${(!isEditable || locked) ? 'disabled' : ''}>` + conflictBadge + markNaBtn;
+  }
+
+  function pmRenderValueNotesCell_(data, row, isEditable) {
+    if (pmIsNotApplicable_(row)) {
+      return '<div class="pm-na-skipped">不适用免填<br>Skipped</div>';
+    }
+    const hasConfig = pmIsPdMYes_(row['PdM?']) && pmParsePoints_(row['Measurement Points']).length > 0;
+    if (hasConfig) {
+      return '<div style="font-size:11px;line-height:1.4;">' + pmEscapeTaskHtml_(pmMeasurementSummary_(row)) + '</div>'
+        + '<button type="button" class="btn btn-info btn-sm measure-btn" style="margin-top:4px;"' + (!isEditable ? ' disabled' : '') + '>录入 / Measure</button>';
+    }
+    const noteValue = data || row.valueAndNote || '';
+    return `<input type="text" class="form-control text-center" value="${pmEscapeTaskHtml_(noteValue)}" placeholder="输入数值" ${!isEditable ? 'readonly' : ''}>`;
+  }
+
+  function pmRenderOperationCell_(row, isEditable) {
+    if (pmIsNotApplicable_(row)) {
+      return '<div class="pm-na-skipped">免拍照<br>Photo Skipped</div>';
+    }
+    const required = pmPhotoRequired_(row);
+    const photoClass = required ? 'btn-danger' : 'btn-warning';
+    const photoLabel = required ? '拍照（必需）<br>PHOTO REQUIRED' : '拍照<br>PHOTO';
+    return `<button class="btn btn-info btn-sm text-center preview-btn">预览<br>PREVIEW</button>
+                  <input type="file" accept="image/*" capture="camera" style="display: none;" class="photo-input">
+                  <button class="btn ${photoClass} btn-sm text-center take-photo-btn" ${!isEditable ? 'disabled' : ''}>${photoLabel}</button>`;
+  }
+
+  // 原地切换 N/A 状态并局部刷新目标单元格，不触发整表/整行 DataTables 重绘
+  function pmApplyNaStateToRow_(row, isNA, reason, isEditable) {
+    const task = row && typeof row.data === 'function' ? row.data() : null;
+    if (!task) return null;
+    const cleanReason = isNA && reason !== null && reason !== undefined ? String(reason).trim() : '';
+    if (isNA) {
+      task.notApplicable = true;
+      task.naReason = cleanReason;
+      task.taskStatus = false;
+      task['Task Status'] = false;
+      task.measurements = [];
+      task.photos = [];
+      task.image = '无图片';
+      delete task.pendingPhoto;
+      delete task.imageContent;
+    } else {
+      delete task.notApplicable;
+      delete task.naReason;
+    }
+    const tr = typeof row.node === 'function' ? row.node() : null;
+    if (tr && typeof table_tasklist !== 'undefined' && table_tasklist) {
+      $(tr).toggleClass('pm-row-na', !!isNA);
+      const verifyRecords = (typeof global_VerifyRecords !== 'undefined' && global_VerifyRecords && global_VerifyRecords[task['Task No']]) || [];
+      const locked = pmHasVerify_(verifyRecords);
+      const setCell = (colName, html) => {
+        try {
+          const cellNode = table_tasklist.cell(row.index(), colName + ':name').node();
+          if (cellNode) $(cellNode).html(html);
+        } catch (e) { /* ignore missing column */ }
+      };
+      setCell('Task Description', pmRenderTaskDescriptionCell_(task['Task Description'], task));
+      setCell('Task Status', pmRenderTaskStatusCell_(task, isEditable, locked));
+      setCell('验证状态', pmVerifyCellHtml_(task, pmLatestVerifyRecord_(verifyRecords), typeof $ === 'function' ? $('#PmNo').val() : ''));
+      setCell('数值记录&备注', pmRenderValueNotesCell_(task['数值记录&备注'], task, isEditable));
+      setCell('操作', pmRenderOperationCell_(task, isEditable));
+    }
+    if (typeof pmSyncSelectAllState_ === 'function') pmSyncSelectAllState_();
+    return task;
+  }
+
+  function openNaReasonModal_(row) {
+    const task = row && typeof row.data === 'function' ? row.data() : null;
+    if (!task || !pmAllowNA_(task)) return;
+    const presets = [
+      '关联主机非 FCS，本项不适用',
+      '本次仅保养自动化/辅机，主机未同步测量',
+      '本机台无此选配机构'
+    ];
+    const presetHtml = presets.map((p) =>
+      `<button type="button" class="btn btn-outline-warning btn-sm pm-na-preset-btn" style="margin:0 4px 4px 0;font-size:12px;">${pmEscapeTaskHtml_(p)}</button>`
+    ).join('');
+    const html = `<div style="text-align:left;font-size:13px;">`
+      + `<div style="padding:8px;background:#f8f9fa;border-radius:6px;margin-bottom:10px;"><strong>${pmEscapeTaskHtml_(task['Task No'] || '')}</strong><div style="color:#6c757d;font-size:12px;margin-top:2px;">${pmEscapeTaskHtml_(task['Task Description'] || '')}</div></div>`
+      + `<div style="margin-bottom:8px;"><div style="font-size:12px;font-weight:600;margin-bottom:4px;">快捷原因（点击填入）/ Quick Presets：</div>${presetHtml}</div>`
+      + `<div><label for="pmNaReasonInput" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">不适用原因（必填）/ N/A Reason <span style="color:#dc3545;">*</span></label>`
+      + `<textarea id="pmNaReasonInput" class="form-control form-control-sm" rows="3" placeholder="请简述本机台或本次保养不适用的原因...">${pmEscapeTaskHtml_(pmNaReasonText_(task))}</textarea></div>`
+      + `<div style="font-size:11px;color:#6c757d;margin-top:6px;">标记后将免除测点与拍照要求、不计入未完成数且不写入 PdM 底表，并在结束保养时交由 PM Planner 复核。</div>`
+      + `</div>`;
+    Swal.fire({
+      title: swalTitle('标记为不适用（N/A）', 'Mark Task as Not Applicable'),
+      html: html,
+      width: '65%',
+      showCancelButton: true,
+      confirmButtonText: '确认标为 N/A / Confirm',
+      cancelButtonText: '取消 / Cancel',
+      confirmButtonColor: '#d97706',
+      didOpen: () => {
+        const root = Swal.getHtmlContainer();
+        if (!root) return;
+        root.querySelectorAll('.pm-na-preset-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const textarea = root.querySelector('#pmNaReasonInput');
+            if (textarea) textarea.value = btn.textContent;
+          });
+        });
+      },
+      preConfirm: () => {
+        const input = document.getElementById('pmNaReasonInput');
+        const val = input ? input.value.trim() : '';
+        if (!val) {
+          Swal.showValidationMessage('请填写不适用原因 / N/A reason is required');
+          return false;
+        }
+        return val;
+      }
+    }).then((result) => {
+      if (result.isConfirmed) {
+        pmApplyNaStateToRow_(row, true, result.value, true);
+      }
+    });
   }
 
   function pmParsePoints_(value) {
@@ -485,9 +721,13 @@
 
   // PM Planner确认逻辑函数（全局作用域）
   function triggerPmPlannerConfirmation() {
+    const naTasks = pmCollectNaTasks_(table_tasklist ? table_tasklist.rows().data().toArray() : []);
+    const naReviewHtml = pmNaReviewHtml_(naTasks);
     Swal.fire({
-      title: swalTitle('PM Planner 确认','PM Planner Confirmation'),
+      title: swalTitle(naTasks.length > 0 ? 'PM Planner 确认与 N/A 复核' : 'PM Planner 确认', naTasks.length > 0 ? 'PM Planner Confirmation & N/A Review' : 'PM Planner Confirmation'),
+      width: naTasks.length > 0 ? '60%' : undefined,
       html: `
+        ${naReviewHtml}
         <div class="mb-2">
           <label>工号：</label>
           <input type="text" id="plannerCode" class="swal2-input" placeholder="请输入工号" autocomplete="off">
@@ -546,8 +786,8 @@
       }
     }).then((result) => {
       if (result.isConfirmed) {
-        // 保存确认人信息用于后续提交
-        const confirmUser = `${result.value.code}/${result.value.name}`;
+        // 保存确认人信息用于后续提交（如有 N/A 条目，附带复核摘要）
+        const confirmUser = `${result.value.code}/${result.value.name}${pmFormatNaConfirmSummary_(naTasks)}`;
 
         // 如果确认，继续执行原有逻辑
         let PM_Stauts = $("#PmStatus").val();
@@ -557,13 +797,14 @@
           return false;
         }
 
-        // 在PM Planner验证后检查未完成任务
+        // 在PM Planner验证后检查未完成任务（不适用 N/A 条目不计入未完成）
         let uncheckedCount = 0;
         let uncheckedRows = [];
 
         table_tasklist.rows().every(function (rowIdx) {
           let row = this.node();
           let rowData = this.data();
+          if (pmIsNotApplicable_(rowData)) return;
           let taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
 
           if (!taskStatusCheckbox) {
@@ -694,15 +935,16 @@
         table_tasklist.rows().every(function () {
           const row = this.node();
           const rowData = this.data();
-          const taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
-          const valueAndNote = $(row).find('input[type="text"]').val();
+          const isNA = pmIsNotApplicable_(rowData);
+          const taskStatusCheckbox = isNA ? false : $(row).find('.form-check-input').prop('checked');
+          const valueAndNote = isNA ? '' : ($(row).find('input[type="text"]').val() || '');
           const photoInput = row ? $(row).find('.photo-input').get(0) : null;
-          const file = photoInput ? photoInput.files[0] : undefined;
+          const file = (!isNA && photoInput) ? photoInput.files[0] : undefined;
           const taskIndex = task.length;
-          const existingPhotos = Array.isArray(rowData.photos) ? rowData.photos : [];
+          const existingPhotos = (!isNA && Array.isArray(rowData.photos)) ? rowData.photos : [];
 
           let taskData = pmTaskPayload_(rowData, taskStatusCheckbox, valueAndNote, existingPhotos);
-          const pendingPhoto = pmResolvePendingPhoto_(rowData, file, pmNo);
+          const pendingPhoto = isNA ? null : pmResolvePendingPhoto_(rowData, file, pmNo);
 
           if (pendingPhoto) {
             if (pendingPhoto.kind === 'file') {
@@ -725,11 +967,11 @@
             }
           }
 
-          if (!taskStatusCheckbox) {
+          if (!isNA && !taskStatusCheckbox) {
             uncheckedTasks.push({ 'Task No': rowData['Task No'], 'Task Description': rowData['Task Description'], taskStatus: false });
             uncheckedCount++;
           }
-          if (valueAndNote && valueAndNote.trim() !== "") {
+          if (!isNA && valueAndNote && valueAndNote.trim() !== "") {
             nonEmptyNotes.push({ 'Task No': rowData['Task No'], 'Task Description': rowData['Task Description'], valueAndNote: valueAndNote });
             nonEmptyNotesCount++;
           }
@@ -869,17 +1111,19 @@
           const row = this.node();
           const rowData = this.data();
           const { imageContent, pendingPhoto, ...cleanRowData } = rowData;
-          const taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
-          const valueAndNote = $(row).find('input[type="text"]').val();
+          const isNA = pmIsNotApplicable_(rowData);
+          const taskStatusCheckbox = isNA ? false : $(row).find('.form-check-input').prop('checked');
+          const valueAndNote = isNA ? '' : ($(row).find('input[type="text"]').val() || '');
           const legacyDone = pmLegacyDoneValue_(rowData['Task Status']);
           const totals = pmMeasurementTotals_(rowData);
           completeTaskList.push({
             ...cleanRowData,
             taskStatus: taskStatusCheckbox,
             valueAndNote: valueAndNote,
-            'Task Status': legacyDone === null ? taskStatusCheckbox : rowData['Task Status'],
+            'Task Status': isNA ? false : (legacyDone === null ? taskStatusCheckbox : rowData['Task Status']),
             '数值记录&备注': valueAndNote,
             '执行人员': rowData['执行人员'] || 'N/A',
+            ...(isNA ? { notApplicable: true, naReason: pmNaReasonText_(rowData), measurements: [], photos: [] } : {}),
             ...totals
           });
         });
@@ -1126,31 +1370,57 @@
       openMeasurementModal_(row);
     });
 
-    // 表头全选复选框：点击时全选/取消全选所有行
-    $(document).on('click', '#selectAllTaskStatus', function () {
-      const checked = $(this).prop('checked');
-      table_tasklist.rows().every(function () {
-        let row = this.node();
-        if (row) $(row).find('.form-check-input').prop('checked', checked);
-      });
-    });
-
-    // 行复选框变化时同步表头全选状态
-    $(document).on('change', '#table_tasklist tbody .form-check-input', function () {
-      const total = table_tasklist.rows().count();
+    // 同步表头全选框状态（仅统计非 N/A 行）
+    function pmSyncSelectAllState_() {
+      if (!table_tasklist) return;
+      let applicable = 0;
       let checkedCount = 0;
       table_tasklist.rows().every(function () {
         let row = this.node();
+        let rowData = this.data();
+        if (pmIsNotApplicable_(rowData)) return;
+        applicable++;
         if (row && $(row).find('.form-check-input').prop('checked')) checkedCount++;
       });
       const $hCb = $('#selectAllTaskStatus');
-      if (checkedCount === 0) {
+      if (applicable === 0 || checkedCount === 0) {
         $hCb.prop('checked', false).prop('indeterminate', false);
-      } else if (checkedCount === total) {
+      } else if (checkedCount === applicable) {
         $hCb.prop('checked', true).prop('indeterminate', false);
       } else {
         $hCb.prop('checked', false).prop('indeterminate', true);
       }
+    }
+    window.pmSyncSelectAllState_ = pmSyncSelectAllState_;
+
+    // 标为不适用（N/A）与撤销
+    $(document).on('click', '#table_tasklist .pm-mark-na-btn', function () {
+      const row = table_tasklist.row($(this).closest('tr'));
+      openNaReasonModal_(row);
+    });
+
+    $(document).on('click', '#table_tasklist .pm-undo-na-btn', function () {
+      const row = table_tasklist.row($(this).closest('tr'));
+      pmApplyNaStateToRow_(row, false, '', true);
+    });
+
+    // 表头全选复选框：点击时全选/取消全选所有适用且未锁定的行（自动跳过 N/A 行）
+    $(document).on('click', '#selectAllTaskStatus', function () {
+      const checked = $(this).prop('checked');
+      table_tasklist.rows().every(function () {
+        let row = this.node();
+        let rowData = this.data();
+        if (!row || pmIsNotApplicable_(rowData)) return;
+        const $cb = $(row).find('.form-check-input');
+        if ($cb.prop('disabled')) return;
+        $cb.prop('checked', checked);
+      });
+      pmSyncSelectAllState_();
+    });
+
+    // 行复选框变化时同步表头全选状态
+    $(document).on('change', '#table_tasklist tbody .form-check-input', function () {
+      pmSyncSelectAllState_();
     });
 
     // 【图片上传相关】监听文件输入变化，同步记录待上传文件，并转为Base64存入行数据
@@ -1611,9 +1881,10 @@
     return val.includes('操作员') && !val.includes('技术员');
   }
 
-  // 验证按钮是否可用：操作员行 + 已勾选完成 + 有保养号（不依赖表格可编辑状态，只读视图也可验证）
+  // 验证按钮是否可用：操作员行 + 非 N/A + 已勾选完成 + 有保养号（不依赖表格可编辑状态，只读视图也可验证）
   function pmVerifyButtonEnabled_(rowData, pmNo) {
     if (!rowData || !pmNo || !String(pmNo).trim()) return false;
+    if (rowData.notApplicable === true || rowData.notApplicable === 'true') return false;
     if (!pmIsOperatorResource_(rowData['Resource'])) return false;
     return rowData.taskStatus === true || rowData['Task Status'] === true;
   }
@@ -1650,12 +1921,15 @@
     return `<span class="badge" title="${title}" style="background:#f8d7da;color:#842029;">不合格</span>${reasonHtml}`;
   }
 
-  // 验证状态列单元格 HTML（操作员行=验证交互；技术员行=NA/不适用；资源为空=空）
+  // 验证状态列单元格 HTML（操作员行=验证交互；技术员行=免验/Exempt；资源为空=空）
   function pmVerifyCellHtml_(rowData, latest, pmNo) {
     const resource = String((rowData && rowData['Resource']) || '').trim();
     if (!pmIsOperatorResource_(resource)) {
-      // 技术员等非操作员资源 → 不适用；资源为空 → 不误标 NA
-      return resource ? '<span style="color:#6c757d;font-size:11px;">NA / 不适用</span>' : '';
+      // 技术员等非操作员资源 → 免验（避免与任务本身的 N/A 混淆）；资源为空 → 空
+      return resource ? '<span style="color:#6c757d;font-size:11px;">免验 / Exempt</span>' : '';
+    }
+    if (rowData && (rowData.notApplicable === true || rowData.notApplicable === 'true')) {
+      return '<span style="color:#6c757d;font-size:11px;">任务不适用</span>';
     }
     if (!pmVerifyButtonEnabled_(rowData, pmNo)) {
       return '<span style="color:#6c757d;font-size:11px;">未验证</span>';
@@ -2031,7 +2305,7 @@
     };
 
     desiredOrder.forEach((title) => {
-      let colDef = { title: titleMap[title] || title, data: title, defaultContent: "" };
+      let colDef = { title: titleMap[title] || title, data: title, name: title, defaultContent: "" };
 
       if (title === 'Resource') {
         colDef.render = function (data, type, row) {
@@ -2048,7 +2322,11 @@
       }
       if (title === 'Task Description') {
         colDef.render = function (data, type, row) {
-          if (type !== 'display' || !pmPhotoRequired_(row)) return data;
+          if (type !== 'display') return data;
+          if (typeof pmRenderTaskDescriptionCell_ === 'function') {
+            return pmRenderTaskDescriptionCell_(data, row);
+          }
+          if (!pmPhotoRequired_(row)) return data;
           return '<span class="badge bg-danger pm-photo-required">必须提交照片<br>Photo required</span><br>'
             + pmEscapeTaskHtml_(data);
         };
@@ -2078,10 +2356,13 @@
           colDef.title = `<input type="checkbox" id="selectAllTaskStatus" class="form-check-input" style="width:18px;height:18px;cursor:pointer;display:block;margin:0 auto 2px;"><br>完成状态<br>Task Status`;
         }
         colDef.render = function (data, type, row) {
-          const state = pmTaskCheckboxState_(row);
           // PM任务验证：已有验证记录 → 勾选框锁定（不可取消勾选）
-          const verifyRecords = (global_VerifyRecords && global_VerifyRecords[row['Task No']]) || [];
-          const locked = pmHasVerify_(verifyRecords);
+          const verifyRecords = (typeof global_VerifyRecords !== 'undefined' && global_VerifyRecords && global_VerifyRecords[row['Task No']]) || [];
+          const locked = typeof pmHasVerify_ === 'function' ? pmHasVerify_(verifyRecords) : false;
+          if (typeof pmRenderTaskStatusCell_ === 'function') {
+            return pmRenderTaskStatusCell_(row, isEditable, locked);
+          }
+          const state = pmTaskCheckboxState_(row);
           const conflictBadge = state.conflict
             ? '<br><span style="display:inline-block;margin-top:2px;padding:1px 4px;border-radius:3px;background:#f0ad4e;color:#fff;font-size:10px;">待核实</span>'
             : '';
@@ -2097,6 +2378,9 @@
       }
       if (title === '数值记录&备注') {
         colDef.render = function (data, type, row) {
+          if (typeof pmRenderValueNotesCell_ === 'function') {
+            return pmRenderValueNotesCell_(data, row, isEditable);
+          }
           const hasConfig = pmIsPdMYes_(row['PdM?']) && pmParsePoints_(row['Measurement Points']).length > 0;
           if (hasConfig) {
             return '<div style="font-size:11px;line-height:1.4;">' + pmEscapeTaskHtml_(pmMeasurementSummary_(row)) + '</div>'
@@ -2108,6 +2392,9 @@
       }
       if (title === '操作') {
         colDef.render = function (data, type, row) {
+          if (typeof pmRenderOperationCell_ === 'function') {
+            return pmRenderOperationCell_(row, isEditable);
+          }
           const required = pmPhotoRequired_(row);
           const photoClass = required ? 'btn-danger' : 'btn-warning';
           const photoLabel = required ? '拍照（必需）<br>PHOTO REQUIRED' : '拍照<br>PHOTO';
@@ -2165,6 +2452,11 @@
           [5, 'asc'],
           [1, 'asc']],
         pageLength: 100,
+        createdRow: function (row, data) {
+          if (data && (data.notApplicable === true || data.notApplicable === 'true')) {
+            $(row).addClass('pm-row-na');
+          }
+        },
         // 添加错误处理
         "error": function (xhr, error, thrown) {
           console.error('DataTable错误:', error, thrown);
@@ -3043,6 +3335,7 @@
   function findMissingMandatoryValueRows(taskRows) {
     let missing = [];
     taskRows.forEach((r, idx) => {
+      if (r.notApplicable) return;
       let taskNo = (r.taskNo || '').toString();
       let isMandatory = taskNo.toUpperCase().includes('PDM') || taskNo.includes('*');
       if (!isMandatory) return;
@@ -3071,6 +3364,7 @@
         taskDescription: rowData['Task Description'],
         checked: $(row).find('.form-check-input').prop('checked'),
         valueAndNote: $(row).find('input[type="text"]').val(),
+        notApplicable: pmIsNotApplicable_(rowData),
         hasMeasurementConfig: pmIsPdMYes_(rowData['PdM?']) && pmParsePoints_(rowData['Measurement Points']).length > 0
       });
     });
@@ -3119,6 +3413,7 @@
     table_tasklist.rows().every(function (rowIdx) {
       let row = this.node();
       let rowData = this.data();
+      if (pmIsNotApplicable_(rowData)) return;
       let taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
 
       if (!taskStatusCheckbox) {
@@ -3221,12 +3516,13 @@
         table_tasklist.rows().every(function () {
           const row = this.node();
           const rowData = this.data();
-          const taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
-          const valueAndNote = $(row).find('input[type="text"]').val() || '';
+          const isNA = pmIsNotApplicable_(rowData);
+          const taskStatusCheckbox = isNA ? false : $(row).find('.form-check-input').prop('checked');
+          const valueAndNote = isNA ? '' : ($(row).find('input[type="text"]').val() || '');
           const photoInput = row ? $(row).find('.photo-input').get(0) : null;
-          const file = photoInput ? photoInput.files[0] : undefined;
+          const file = (!isNA && photoInput) ? photoInput.files[0] : undefined;
           const taskIndex = task.length;
-          const existingPhotos = Array.isArray(rowData.photos) ? rowData.photos : [];
+          const existingPhotos = (!isNA && Array.isArray(rowData.photos)) ? rowData.photos : [];
 
           let { imageContent, pendingPhoto: _pendingPhoto, ...rowDataWithoutImageContent } = rowData;
           let taskData = {
@@ -3234,10 +3530,11 @@
             taskStatus: taskStatusCheckbox,
             valueAndNote: valueAndNote,
             photos: existingPhotos,
-            image: existingPhotos.length > 0 || rowData.image === '见文件夹' ? '见文件夹' : '无图片'
+            image: existingPhotos.length > 0 || (!isNA && rowData.image === '见文件夹') ? '见文件夹' : '无图片',
+            ...(isNA ? { notApplicable: true, naReason: pmNaReasonText_(rowData), measurements: [] } : {})
           };
 
-          const pendingPhoto = pmResolvePendingPhoto_(rowData, file, pmNo);
+          const pendingPhoto = isNA ? null : pmResolvePendingPhoto_(rowData, file, pmNo);
           if (pendingPhoto) {
             if (pendingPhoto.kind === 'file') {
               const promise = convertImageToBase64(pendingPhoto.file).then((base64Image) => {
@@ -3249,11 +3546,11 @@
             }
           }
 
-          if (!taskStatusCheckbox) {
+          if (!isNA && !taskStatusCheckbox) {
             uncheckedTasks.push(taskData);
             uncheckedCount++;
           }
-          if (valueAndNote && valueAndNote.trim() !== "") {
+          if (!isNA && valueAndNote && valueAndNote.trim() !== "") {
             nonEmptyNotes.push(taskData);
             nonEmptyNotesCount++;
           }
@@ -3380,11 +3677,13 @@
     }
   }
 
-  // 每个测点一行：TagName 写测点代码；无 measurements 的旧 PdM 任务按单行归集
+  // 每个测点一行：TagName 写测点代码；无 measurements 的旧 PdM 任务按单行归集；跳过 N/A 与显式未完成任务
   function buildPdMRows_(tasks, pmNo) {
     const rows = [];
     (tasks || []).forEach((task) => {
       if (!task) return;
+      if (task.notApplicable === true || task.notApplicable === 'true') return;
+      if (task.taskStatus === false || (!Object.prototype.hasOwnProperty.call(task, 'taskStatus') && task['Task Status'] === false)) return;
       const measurements = Array.isArray(task.measurements) ? task.measurements : [];
       if (measurements.length > 0) {
         measurements.forEach((measurement) => {
@@ -3457,6 +3756,7 @@
     let Week = getWeekNumber(currentDate); // 格式：WKXX
 
     let PdM_Data_Written_In = buildPdMRows_(PdMTasks, pmNo);
+    if (PdM_Data_Written_In.length === 0) return;
     PdM_Data_Written_In.forEach((row) => {
       row.Workshop = Workshop;
       row.Workcenter = Workcenter;
@@ -3521,9 +3821,11 @@
   })
 
   function PdMData_empty_or_not(tableData) {
-    // 归集条件：PdM? = 是，或有 measurements；不再看任务编号是否含 PDM
+    // 归集条件：非 N/A、未显式未完成，且 PdM? = 是或有 measurements；不再看任务编号是否含 PDM
     let filteredData = (tableData || []).filter(item => {
       if (!item) return false;
+      if (item.notApplicable === true || item.notApplicable === 'true') return false;
+      if (item.taskStatus === false || (!Object.prototype.hasOwnProperty.call(item, 'taskStatus') && item['Task Status'] === false)) return false;
       const measurements = Array.isArray(item.measurements) ? item.measurements : [];
       return pmIsPdMYes_(item['PdM?']) || measurements.length > 0;
     });
@@ -3589,8 +3891,10 @@
       let obj = {};
       let row = this.node();
       let rowData = this.data();
-      let taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
-      let valueAndNote = $(row).find('input[type="text"]').val();
+      const isNA = pmIsNotApplicable_(rowData);
+      let taskStatusCheckbox = isNA ? false : $(row).find('.form-check-input').prop('checked');
+      let valueAndNote = isNA ? '' : ($(row).find('input[type="text"]').val() || '');
+      rowData.taskStatus = taskStatusCheckbox;
       rowData['Task Status'] = taskStatusCheckbox;
       rowData['数值记录&备注'] = valueAndNote;
       tableData.push(rowData);

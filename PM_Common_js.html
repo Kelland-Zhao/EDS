@@ -12,6 +12,9 @@
 
   function pmTaskStatusLabel_(task) {
     const source = task || {};
+    if (source.notApplicable === true || source.notApplicable === 'true') {
+      return '不适用 / N/A';
+    }
     const hasTaskStatus = Object.prototype.hasOwnProperty.call(source, 'taskStatus');
     const legacyDone = pmLegacyDoneValue_(source['Task Status']);
     const hasLegacy = legacyDone !== null;
@@ -48,6 +51,10 @@
    */
   function pmMeasurementSummaryText_(task) {
     const source = task || {};
+    if (source.notApplicable === true || source.notApplicable === 'true') {
+      const reason = source.naReason === null || source.naReason === undefined ? '' : String(source.naReason).trim();
+      return reason ? '不适用 / N/A：' + reason : '不适用 / N/A';
+    }
     const measurements = Array.isArray(source.measurements) ? source.measurements : [];
     if (measurements.length === 0) return '';
     const parts = measurements.map((m) => {
@@ -79,6 +86,11 @@
    */
   function pmMeasurementReportHtml_(task) {
     const source = task || {};
+    if (source.notApplicable === true || source.notApplicable === 'true') {
+      const reason = source.naReason === null || source.naReason === undefined ? '' : String(source.naReason).trim();
+      return '<div class="pm-measurement-report"><div>不适用原因 / N/A Reason: '
+        + pmEscapeReportHtml_(reason || '—') + '</div></div>';
+    }
     const measurements = Array.isArray(source.measurements) ? source.measurements : [];
     if (measurements.length === 0) return '';
     const unit = source['Measurement Unit'] === null || source['Measurement Unit'] === undefined

@@ -304,9 +304,9 @@
                   });
                 }
               });
-              // 测量相关原始字段合并为一列展示（测点/Total/结果/备注/照片链接）
-              const measurementFields = ['measurements', 'measurementTotal', 'inspectionResult', 'note', 'photos', 'Measurement Points', 'Point Labels', 'Measurement Unit'];
-              const hasMeasurements = tableData.some(item => Array.isArray(item.measurements) && item.measurements.length > 0);
+              // 测量与 N/A 相关原始字段合并为一列展示（测点/Total/结果/备注/照片链接/不适用原因）
+              const measurementFields = ['measurements', 'measurementTotal', 'inspectionResult', 'note', 'photos', 'Measurement Points', 'Point Labels', 'Measurement Unit', 'notApplicable', 'naReason', 'Allow NA'];
+              const hasMeasurements = tableData.some(item => (Array.isArray(item.measurements) && item.measurements.length > 0) || item.notApplicable === true || item.notApplicable === 'true');
               // 过滤掉"Task Status"字段，无论是否为空都不显示
               const validFields = fieldSet.filter(k => {
                 // 如果字段名是"Task Status"，则过滤掉

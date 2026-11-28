@@ -157,6 +157,39 @@
         /* Resource badge */
         .badge-tech { background-color: #0d6efd; color: #fff; font-size: 11px; }
         .badge-opc  { background-color: #198754; color: #fff; font-size: 11px; }
+
+        /* 受控 N/A（不适用）样式 */
+        #table_tasklist .pm-allow-na-badge {
+            font-size: 11px; line-height: 1.4; white-space: normal; margin-bottom: 4px;
+            background-color: #d97706; color: #fff;
+        }
+        #table_tasklist tbody tr.pm-row-na > td {
+            background-color: #eceff2 !important;
+            color: #6c757d;
+        }
+        #table_tasklist tbody tr.pm-row-na .pm-task-desc-text {
+            text-decoration: line-through;
+            color: #6c757d;
+        }
+        .pm-na-badge {
+            display: inline-block; padding: 2px 6px; border-radius: 4px;
+            background: #495057; color: #fff; font-size: 11px; font-weight: 600;
+        }
+        .pm-na-reason-text {
+            font-size: 11px; color: #495057; margin-top: 3px; line-height: 1.3;
+            word-break: break-word; max-width: 140px; margin-left: auto; margin-right: auto;
+        }
+        .pm-na-skipped {
+            font-size: 11px; color: #6c757d; font-style: italic;
+        }
+        .pm-mark-na-btn {
+            display: inline-block; margin-top: 4px; font-size: 11px; padding: 1px 6px;
+            line-height: 1.3; white-space: nowrap;
+        }
+        .pm-undo-na-btn {
+            display: inline-block; margin-top: 4px; font-size: 11px; padding: 1px 6px;
+            line-height: 1.3;
+        }
     </style>
 </head>
 
