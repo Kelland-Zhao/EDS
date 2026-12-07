@@ -1,0 +1,673 @@
+<script>
+const swalTitle = (cn, en) => `${cn}<span style="display:block;font-size:0.65em;color:#888;font-weight:400;line-height:1.3;margin-top:4px;">${en}</span>`;
+const swalHtml = (cn, en) => `<div>${cn}<div style="font-size:0.85em;color:#888;margin-top:6px;line-height:1.4;">${en}</div></div>`;
+
+var cllState = {
+  records: [],
+  filtered: [],
+  config: {},
+  permissions: {},
+  webPage: '',
+  table: null,
+  chart: null,
+  currentAlarmId: '',
+  pendingOpenAlarmId: '',
+  activeKpi: 'ALL'
+};
+
+function escHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function sanitizeUrl(raw) {
+  var s = String(raw || '').trim();
+  if (!s || s === '/') return '';
+  var m = s.match(/https?:\/\/[^\s]+/);
+  if (!m) return '';
+  var u = m[0];
+  var secondIdx = u.indexOf('https://', 8);
+  if (secondIdx > 0) u = u.slice(0, secondIdx);
+  return u;
+}
+
+$(document).ready(function () {
+  var ctx = window.__CLL_PAGE_CTX || {};
+  if (ctx.webPage && !sessionStorage.getItem('siWebPage')) {
+    sessionStorage.setItem('siWebPage', ctx.webPage);
+  }
+  if (ctx.name && !sessionStorage.getItem('Name')) {
+    sessionStorage.setItem('Name', ctx.name);
+  }
+  if (ctx.id && !sessionStorage.getItem('ID')) {
+    sessionStorage.setItem('ID', ctx.id);
+  }
+
+  var displayName = sessionStorage.getItem('Name') || ctx.name || '';
+  $('#name').text(displayName || '用户');
+
+  if (typeof google !== 'undefined' && google.script && google.script.url) {
+    google.script.url.getLocation(function (loc) {
+      var p = (loc && loc.parameter) || {};
+      if (p.alarmId) cllState.pendingOpenAlarmId = String(p.alarmId).trim();
+      loadAllData();
+    });
+  } else {
+    loadAllData();
+  }
+
+  $('#btnRefresh').on('click', loadAllData);
+  $('#btnGoCycleMonitor').on('click', function () {
+    var base = cllState.webPage || sessionStorage.getItem('siWebPage') || '';
+    if (!base) return;
+    window.open(base + '?v=CycleMonitor');
+  });
+
+  $('.kpi-card').on('click', function () {
+    var kpi = $(this).data('kpi');
+    cllState.activeKpi = kpi;
+    $('.kpi-card').removeClass('active');
+    $(this).addClass('active');
+    if (kpi === 'ALL') {
+      $('#fltStatus').val('');
+    } else {
+      $('#fltStatus').val(kpi);
+    }
+    applyFilters();
+  });
+
+  $('#fltWorkshop, #fltStatus, #fltRR, #fltDateFrom, #fltDateTo').on('change', function () {
+    cllState.activeKpi = $('#fltStatus').val() || 'ALL';
+    $('.kpi-card').removeClass('active');
+    $('.kpi-card[data-kpi="' + cllState.activeKpi + '"]').addClass('active');
+    applyFilters();
+  });
+
+  $('#fltKeyword').on('input', applyFilters);
+
+  $('#btnResetFilter').on('click', function () {
+    $('#fltWorkshop').val('');
+    $('#fltStatus').val('');
+    $('#fltRR').val('');
+    $('#fltDateFrom').val('');
+    $('#fltDateTo').val('');
+    $('#fltKeyword').val('');
+    cllState.activeKpi = 'ALL';
+    $('.kpi-card').removeClass('active');
+    $('.kpi-card[data-kpi="ALL"]').addClass('active');
+    applyFilters();
+  });
+
+  $('#frmRR').on('change', handleRRBranchToggle);
+
+  $('#btnOpenTemplate').on('click', function () {
+    var rec = getCurrentRecord();
+    if (!rec) return;
+    var rcaCat = String($('#frmRcaCategory').val() || '').trim();
+    if (!rcaCat) {
+      Swal.fire({ icon: 'warning', title: '请先选择或填写 RCA 分类', text: '进入模板前请先确定 RCA 分类，方便在列表与原表对齐展示。' });
+      return;
+    }
+    var base = cllState.webPage || sessionStorage.getItem('siWebPage') || '';
+    var targetUrl = base + '?v=FailureReport_Template&source=CycleLowLimit'
+      + '&alarmId=' + encodeURIComponent(rec.alarmId)
+      + '&rcaCategory=' + encodeURIComponent(rcaCat);
+    window.location.href = targetUrl;
+  });
+
+  $('#btnSubmitSimple').on('click', submitSimpleClosure);
+  $('#btnApprove').on('click', function () { submitReview('approve'); });
+  $('#btnReject').on('click', function () { submitReview('reject'); });
+  $('#btnToggleCapaDone').on('click', toggleCapaDone);
+
+  $('#detailModal').on('shown.bs.modal', function () {
+    if (cllState.chart) cllState.chart.resize();
+  });
+});
+
+function loadAllData() {
+  Swal.fire({
+    title: swalTitle('加载数据中...', 'Loading Data...'),
+    html: swalHtml('正在读取周期低下限报警与闭环记录...', 'Fetching cycle low-limit alarm & closeloop records...'),
+    allowOutsideClick: false,
+    showConfirmButton: false,
+    didOpen: function () { Swal.showLoading(); }
+  });
+
+  var userName = sessionStorage.getItem('Name') || (window.__CLL_PAGE_CTX && window.__CLL_PAGE_CTX.name) || '';
+  var userEmail = '';
+
+  google.script.run
+    .withSuccessHandler(function (resStr) {
+      Swal.close();
+      try {
+        var res = JSON.parse(resStr || '{}');
+        if (!res.success) {
+          Swal.fire({ icon: 'error', title: '加载失败', text: res.message || '未知错误' });
+          return;
+        }
+        cllState.records = res.records || [];
+        cllState.config = res.config || {};
+        cllState.permissions = res.permissions || {};
+        cllState.webPage = res.webPage || sessionStorage.getItem('siWebPage') || '';
+        if (cllState.webPage) sessionStorage.setItem('siWebPage', cllState.webPage);
+
+        updateActorBadge();
+        populateFilterOptions();
+        renderKpis(res.kpi || {});
+        applyFilters();
+
+        if (cllState.pendingOpenAlarmId) {
+          var targetId = cllState.pendingOpenAlarmId;
+          cllState.pendingOpenAlarmId = '';
+          openDetailModal(targetId);
+        }
+      } catch (e) {
+        Swal.fire({ icon: 'error', title: '数据解析失败', text: e.message });
+      }
+    })
+    .withFailureHandler(function (err) {
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '接口调用失败', text: err.message || String(err) });
+    })
+    .getCycleLowLimitInitData(userName, userEmail);
+}
+
+function updateActorBadge() {
+  var p = cllState.permissions || {};
+  if (p.name) $('#name').text(p.name);
+  if (p.isReviewer) {
+    $('#roleBadge').removeClass('bg-secondary').addClass('bg-danger').text('审核人 / Reviewer');
+  } else {
+    $('#roleBadge').removeClass('bg-danger').addClass('bg-secondary').text('填报/查看 / Member');
+  }
+}
+
+function populateFilterOptions() {
+  var rrOpts = (cllState.config && cllState.config.rrOptions) || ['Equipment', '非最新标准', 'Production', 'IoT系统', '其他'];
+  var fltVal = $('#fltRR').val();
+  var fltHtml = '<option value="">全部</option><option value="__EMPTY__">未填写</option>';
+  rrOpts.forEach(function (opt) {
+    fltHtml += '<option value="' + escHtml(opt) + '">' + escHtml(opt) + '</option>';
+  });
+  $('#fltRR').html(fltHtml).val(fltVal);
+
+  var frmHtml = '<option value="">-- 请选择 R&amp;R --</option>';
+  rrOpts.forEach(function (opt) {
+    frmHtml += '<option value="' + escHtml(opt) + '">' + escHtml(opt) + '</option>';
+  });
+  $('#frmRR').html(frmHtml);
+
+  var rcaList = (cllState.config && cllState.config.rcaCategories) || [];
+  var rcaHtml = '<option value=""></option>';
+  rcaList.forEach(function (cat) {
+    rcaHtml += '<option value="' + escHtml(cat) + '">' + escHtml(cat) + '</option>';
+  });
+  var $rca = $('#frmRcaCategory');
+  if ($rca.hasClass('select2-hidden-accessible')) $rca.select2('destroy');
+  $rca.html(rcaHtml).select2({
+    theme: 'bootstrap',
+    width: '100%',
+    tags: true,
+    placeholder: '选择高频分类或直接输入新分类...',
+    dropdownParent: $('#detailModal')
+  });
+}
+
+function renderKpis(kpi) {
+  var total = kpi.total || 0;
+  var closed = kpi.closed || 0;
+  var rate = total > 0 ? Math.round((closed / total) * 100) : 0;
+  $('#kpiTotal').text(total);
+  $('#kpiPending').text(kpi.pending || 0);
+  $('#kpiResponseOverdueSub').html(
+    (kpi.responseOverdue > 0)
+      ? '<span class="text-danger fw-bold">响应超期: ' + kpi.responseOverdue + '</span>'
+      : '响应超期: 0'
+  );
+  $('#kpiReview').text(kpi.pendingReview || 0);
+  $('#kpiClosed').text(closed);
+  $('#kpiCloseRateSub').text('闭环率: ' + rate + '%');
+  $('#kpiCapaOverdue').text(kpi.capaOverdue || 0);
+  $('#kpiQaUndisposed').text(kpi.qaUndisposed || 0);
+}
+
+function applyFilters() {
+  var ws = $('#fltWorkshop').val();
+  var st = $('#fltStatus').val();
+  var rr = $('#fltRR').val();
+  var df = $('#fltDateFrom').val();
+  var dt = $('#fltDateTo').val();
+  var kw = String($('#fltKeyword').val() || '').trim().toLowerCase();
+
+  cllState.filtered = cllState.records.filter(function (r) {
+    if (ws && r.workshop !== ws) return false;
+    if (st) {
+      if (st === '响应超期') {
+        if (!r.responseOverdue) return false;
+      } else if (st === 'CAPA逾期') {
+        if (!r.capaOverdue) return false;
+      } else if (st === 'QA未处置') {
+        if (!r.qaUndisposed) return false;
+      } else if (r.status !== st) {
+        return false;
+      }
+    }
+    if (rr) {
+      if (rr === '__EMPTY__') {
+        if (r.rr) return false;
+      } else if (r.rr !== rr) {
+        return false;
+      }
+    }
+    if (df && r.date && r.date < df) return false;
+    if (dt && r.date && r.date > dt) return false;
+    if (kw) {
+      var hay = [r.alarmId, r.machineNo, r.sku, r.productName, r.follower, r.rcaCategory].join(' ').toLowerCase();
+      if (hay.indexOf(kw) === -1) return false;
+    }
+    return true;
+  });
+
+  renderTable();
+}
+
+function renderTable() {
+  if (cllState.table) {
+    cllState.table.destroy();
+    cllState.table = null;
+  }
+
+  var rowsData = cllState.filtered.map(function (r) {
+    var statusBadge = '';
+    if (r.status === '待处理') {
+      statusBadge = '<span class="badge bg-warning text-dark">待处理</span>';
+    } else if (r.status === '待审核') {
+      statusBadge = '<span class="badge bg-primary">待审核</span>';
+    } else {
+      statusBadge = '<span class="badge bg-success">已关闭</span>';
+    }
+    if (r.responseOverdue) {
+      statusBadge += ' <span class="badge bg-danger">响应超期(' + r.daysSinceAlarm + '天)</span>';
+    }
+    if (r.capaOverdue) {
+      statusBadge += ' <span class="badge bg-danger">CAPA逾期</span>';
+    }
+    if (r.rejectReason && r.status === '待处理') {
+      statusBadge += ' <span class="badge bg-outline-danger border border-danger text-danger">曾驳回</span>';
+    }
+
+    var qaDisp = r.qaDisposition
+      ? '<span class="badge bg-light text-dark border">' + escHtml(r.qaDisposition) + '</span>'
+      : '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning">QA未处置</span>';
+
+    var prod = [r.sku, r.productName].filter(Boolean).join(' / ') || '-';
+    var cycleCmp = (r.standardVal || '-') + 's / ' + (r.minActual !== null ? '<span class="text-danger fw-bold">' + r.minActual + 's</span>' : '-');
+    var btnLabel = (r.status === '待审核' && cllState.permissions.isReviewer) ? '审核' : (r.status === '待处理' ? '处理' : '查看');
+    var btnClass = (r.status === '待审核' && cllState.permissions.isReviewer) ? 'btn-primary' : (r.status === '待处理' ? 'btn-danger' : 'btn-outline-secondary');
+
+    return [
+      '<span class="fw-bold font-monospace">' + escHtml(r.alarmId) + '</span>',
+      escHtml(r.date) + ' <span class="text-muted">' + escHtml(r.shift) + '班</span>',
+      '<span class="fw-semibold">' + escHtml(r.workshop) + '</span> / ' + escHtml(r.machineNo),
+      escHtml(prod),
+      cycleCmp,
+      qaDisp,
+      r.rr ? escHtml(r.rr) : '<span class="text-muted">-</span>',
+      r.rcaCategory ? escHtml(r.rcaCategory) : '<span class="text-muted">-</span>',
+      statusBadge,
+      r.planDueDate ? escHtml(r.planDueDate) + (r.capaDoneFlag === '是' ? ' <span class="badge bg-success-subtle text-success">已完成</span>' : '') : '<span class="text-muted">-</span>',
+      '<button type="button" class="btn btn-xs btn-sm ' + btnClass + ' btn-open-detail" data-alarm-id="' + escHtml(r.alarmId) + '">' + btnLabel + '</button>'
+    ];
+  });
+
+  $('#closeloopTable tbody').off('click', '.btn-open-detail').on('click', '.btn-open-detail', function () {
+    openDetailModal($(this).data('alarm-id'));
+  });
+
+  cllState.table = $('#closeloopTable').DataTable({
+    data: rowsData,
+    pageLength: 25,
+    order: [],
+    language: {
+      search: '表内搜索:',
+      lengthMenu: '每页 _MENU_ 条',
+      info: '显示第 _START_ 至 _END_ 条，共 _TOTAL_ 条',
+      infoEmpty: '暂无符合条件的报警记录',
+      zeroRecords: '未找到匹配记录',
+      paginate: { previous: '上一页', next: '下一页' }
+    }
+  });
+}
+
+function getCurrentRecord() {
+  return cllState.records.find(function (r) { return r.alarmId === cllState.currentAlarmId; }) || null;
+}
+
+function openDetailModal(alarmId) {
+  var rec = cllState.records.find(function (r) { return r.alarmId === alarmId; });
+  if (!rec) {
+    Swal.fire({ icon: 'warning', title: '未找到报警记录', text: alarmId });
+    return;
+  }
+  cllState.currentAlarmId = rec.alarmId;
+
+  $('#detailModalTitle').text('报警闭环详情 | ' + rec.alarmId + ' (' + rec.workshop + ' / ' + rec.machineNo + ')');
+  $('#detFreezeReason').text(rec.freezeReason || '周期连续20模低于下限');
+
+  if (rec.rejectReason && rec.status === '待处理') {
+    $('#rejectAlertBox').html(
+      '<i class="bi bi-arrow-counterclockwise"></i> <strong>上次审核已驳回：</strong>'
+      + escHtml(rec.rejectReason)
+      + ' <span class="text-muted ms-2">(' + escHtml(rec.reviewedBy) + ' ' + escHtml(rec.reviewedAt) + ')</span>'
+    ).show();
+  } else {
+    $('#rejectAlertBox').hide();
+  }
+
+  $('#qaUndisposedAlertBox').toggle(rec.qaUndisposed === true);
+
+  // 1. Alarm info grid
+  var alarmItems = [
+    ['报警编号', rec.alarmId],
+    ['日期 / 班次 / 时间', [rec.date, rec.shift ? rec.shift + '班' : '', rec.alarmTime].filter(Boolean).join(' ')],
+    ['车间 / 机台号', rec.workshop + ' / ' + rec.machineNo],
+    ['SKU / 产品名称', [rec.sku, rec.productName].filter(Boolean).join(' / ') || '-'],
+    ['标准周期', (rec.standardVal || '-') + ' s'],
+    ['20模最低 / 最高', (rec.minActual !== null ? rec.minActual + 's / ' + rec.maxActual + 's' : '-')],
+    ['最大负偏差', (rec.minDiff !== null ? rec.minDiff + ' s' : '-')],
+    ['现场跟进人 / 状态', [rec.follower || '-', rec.onSiteStatus || '-'].join(' / ')]
+  ];
+  $('#detAlarmGrid').html(alarmItems.map(function (it) {
+    return '<div class="info-item"><div class="lbl">' + escHtml(it[0]) + '</div><div class="val">' + escHtml(it[1]) + '</div></div>';
+  }).join(''));
+  $('#detOnSiteCause').text(rec.onSiteCause || '未填');
+  $('#detOnSiteAction').text(rec.onSiteAction || '未填');
+
+  // 2. QA readonly grid
+  var qaItems = [
+    ['是否停机', rec.isStopped || '-'],
+    ['停机时间', rec.stopTime || '-'],
+    ['预估隔离数量(支)', rec.estQuarantineQty || '-'],
+    ['实际隔离数量(支)', rec.actualQuarantineQty || '-'],
+    ['外观抽检数量', rec.inspectQty || '-'],
+    ['检验结果-外观', rec.inspectAppearance || '-'],
+    ['检验结果-物理性能', rec.inspectPhysical || '-'],
+    ['检验人 / 处置', [rec.inspector || '-', rec.qaDisposition || '未处置'].join(' / ')]
+  ];
+  $('#detQaGrid').html(qaItems.map(function (it) {
+    return '<div class="info-item"><div class="lbl">' + escHtml(it[0]) + '</div><div class="val">' + escHtml(it[1]) + '</div></div>';
+  }).join(''));
+
+  // 3. Closeloop controls
+  var statusColor = rec.status === '已关闭' ? 'bg-success' : (rec.status === '待审核' ? 'bg-primary' : 'bg-warning text-dark');
+  $('#detStatusBadge').html('<span class="badge ' + statusColor + '">' + escHtml(rec.status) + '</span>');
+
+  var canEdit = (rec.status === '待处理');
+  $('#frmRR').val(rec.rr || '').prop('disabled', !canEdit);
+
+  var $rca = $('#frmRcaCategory');
+  if (rec.rcaCategory && $rca.find('option').filter(function () { return $(this).val() === rec.rcaCategory; }).length === 0) {
+    $rca.append(new Option(rec.rcaCategory, rec.rcaCategory, true, true));
+  }
+  $rca.val(rec.rcaCategory || '').trigger('change').prop('disabled', !canEdit);
+
+  $('#frmSimpleNote').val(rec.simpleNote || '').prop('readonly', !canEdit);
+  $('#frmSimpleLink').val(sanitizeUrl(rec.rcaLink)).prop('readonly', !canEdit);
+
+  handleRRBranchToggle();
+
+  var cleanUrl = sanitizeUrl(rec.rcaLink);
+  if (cleanUrl) {
+    $('#btnPreviewRcaPdf').attr('href', cleanUrl).show();
+  } else {
+    $('#btnPreviewRcaPdf').hide();
+  }
+
+  var eqParts = [];
+  if (rec.actionSummary) eqParts.push('<div><strong>CAPA 摘要：</strong>' + escHtml(rec.actionSummary) + '</div>');
+  if (rec.owner || rec.planDueDate) eqParts.push('<div><strong>责任人：</strong>' + escHtml(rec.owner || '-') + ' &nbsp;|&nbsp; <strong>计划完成日：</strong>' + escHtml(rec.planDueDate || '-') + '</div>');
+  if (rec.pdfVersion) eqParts.push('<div><strong>PDF 版本：</strong>v' + escHtml(rec.pdfVersion) + '</div>');
+  $('#detEquipmentSummary').html(eqParts.join('') || '<span class="text-muted">尚未通过故障报告模板提交 5-Why / CAPA。</span>');
+
+  if (rec.status === '已关闭' || rec.status === '待审核') {
+    $('#branchEquipment').toggle(rec.rr === 'Equipment' && rec.status === '待处理');
+    $('#branchSimple').hide();
+    $('#closedSummaryBox').show();
+    var summaryHtml = '<div><strong>R&amp;R：</strong>' + escHtml(rec.rr || '-') + ' &nbsp;|&nbsp; <strong>RCA：</strong>' + escHtml(rec.rcaCategory || '-') + '</div>';
+    if (rec.simpleNote) summaryHtml += '<div><strong>说明：</strong>' + escHtml(rec.simpleNote) + '</div>';
+    if (rec.actionSummary) summaryHtml += '<div><strong>CAPA：</strong>' + escHtml(rec.actionSummary) + '（计划完成：' + escHtml(rec.planDueDate || '-') + '）</div>';
+    if (rec.submittedBy) summaryHtml += '<div class="text-muted">提交人：' + escHtml(rec.submittedBy) + ' ' + escHtml(rec.submittedAt) + '</div>';
+    if (rec.reviewedBy) summaryHtml += '<div class="text-muted">审核人：' + escHtml(rec.reviewedBy) + ' ' + escHtml(rec.reviewedAt) + '</div>';
+    $('#closedDetailText').html(summaryHtml);
+
+    if (cleanUrl) {
+      $('#btnClosedRcaLink').attr('href', cleanUrl).show();
+    } else {
+      $('#btnClosedRcaLink').hide();
+    }
+    if (rec.status === '已关闭' && rec.planDueDate) {
+      var isDone = rec.capaDoneFlag === '是';
+      $('#btnToggleCapaDone')
+        .text(isDone ? 'CAPA 已完成（点击改为未完成）' : '标记 CAPA 已完成')
+        .toggleClass('btn-outline-success', !isDone)
+        .toggleClass('btn-success', isDone)
+        .show();
+    } else {
+      $('#btnToggleCapaDone').hide();
+    }
+  } else {
+    $('#closedSummaryBox').hide();
+  }
+
+  // 4. Reviewer panel
+  var showReview = (rec.status === '待审核' && cllState.permissions.isReviewer);
+  $('#reviewPanel').toggle(showReview);
+  if (showReview) {
+    $('#frmReviewComment').val('');
+    var rHtml = '<div><strong>R&amp;R：</strong>' + escHtml(rec.rr) + ' &nbsp;|&nbsp; <strong>RCA 分类：</strong>' + escHtml(rec.rcaCategory) + '</div>';
+    if (rec.simpleNote) rHtml += '<div class="mt-1"><strong>处理说明：</strong>' + escHtml(rec.simpleNote) + '</div>';
+    if (rec.actionSummary) rHtml += '<div class="mt-1"><strong>CAPA 措施：</strong>' + escHtml(rec.actionSummary) + '（计划日期：' + escHtml(rec.planDueDate || '-') + '）</div>';
+    if (cleanUrl) rHtml += '<div class="mt-1"><a href="' + escHtml(cleanUrl) + '" target="_blank" class="fw-bold"><i class="bi bi-file-earmark-pdf"></i> 点击预览完整 RCA 报告文档</a></div>';
+    $('#reviewContentSummary').html(rHtml);
+  }
+
+  // 5. Audit log
+  var logs = (rec.auditLogs || []).slice().reverse();
+  if (logs.length === 0) {
+    $('#detAuditLogBody').html('<tr><td colspan="5" class="text-center text-muted">暂无流转日志</td></tr>');
+  } else {
+    $('#detAuditLogBody').html(logs.map(function (lg) {
+      return '<tr>'
+        + '<td>' + escHtml(lg.ts) + '</td>'
+        + '<td>' + escHtml(lg.actor) + '</td>'
+        + '<td>' + escHtml(lg.action) + '</td>'
+        + '<td>' + escHtml((lg.statusFrom || '-') + ' → ' + (lg.statusTo || '-')) + '</td>'
+        + '<td>' + escHtml(lg.note) + '</td>'
+        + '</tr>';
+    }).join(''));
+  }
+
+  render20MoldChart(rec);
+  var modalEl = document.getElementById('detailModal');
+  bootstrap.Modal.getOrCreateInstance(modalEl).show();
+}
+
+function handleRRBranchToggle() {
+  var rec = getCurrentRecord();
+  if (!rec || rec.status !== '待处理') {
+    $('#branchEquipment').hide();
+    $('#branchSimple').hide();
+    return;
+  }
+  var rr = $('#frmRR').val();
+  if (!rr) {
+    $('#branchEquipment').hide();
+    $('#branchSimple').hide();
+  } else if (rr === 'Equipment') {
+    $('#branchEquipment').show();
+    $('#branchSimple').hide();
+  } else {
+    $('#branchEquipment').hide();
+    $('#branchSimple').show();
+  }
+}
+
+function render20MoldChart(rec) {
+  var dom = document.getElementById('cycle20Chart');
+  if (!dom || typeof echarts === 'undefined') return;
+  if (cllState.chart) {
+    cllState.chart.dispose();
+  }
+  cllState.chart = echarts.init(dom);
+
+  var vals = rec.actualList || [];
+  var std = parseFloat(rec.standardVal);
+  var xLabels = vals.map(function (_, idx) { return '第' + (idx + 1) + '模'; });
+  var markLines = [];
+  if (!isNaN(std)) {
+    markLines.push({ yAxis: std, name: '标准值', lineStyle: { color: '#3498DB', type: 'dashed', width: 2 } });
+  }
+
+  cllState.chart.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: { left: 48, right: 28, top: 28, bottom: 28 },
+    xAxis: { type: 'category', data: xLabels, axisLabel: { fontSize: 11 } },
+    yAxis: {
+      type: 'value',
+      name: '周期(s)',
+      scale: true,
+      axisLabel: { fontSize: 11 }
+    },
+    series: [{
+      name: '实际周期(s)',
+      type: 'line',
+      data: vals,
+      smooth: false,
+      symbol: 'circle',
+      symbolSize: 7,
+      itemStyle: { color: '#E60012' },
+      lineStyle: { color: '#E60012', width: 2 },
+      markLine: markLines.length ? { data: markLines, symbol: 'none' } : undefined
+    }]
+  });
+}
+
+function submitSimpleClosure() {
+  var rec = getCurrentRecord();
+  if (!rec) return;
+  var rr = String($('#frmRR').val() || '').trim();
+  var rcaCategory = String($('#frmRcaCategory').val() || '').trim();
+  var simpleNote = String($('#frmSimpleNote').val() || '').trim();
+  var rcaLink = String($('#frmSimpleLink').val() || '').trim();
+
+  if (!rr || rr === 'Equipment' || !rcaCategory || !simpleNote) {
+    Swal.fire({ icon: 'warning', title: '信息不完整', text: '请选择非 Equipment 的 R&R、RCA 分类并填写原因与处理说明。' });
+    return;
+  }
+
+  Swal.fire({
+    title: '确认提交审核？',
+    text: '提交后将通知审核人进行确认。',
+    icon: 'question',
+    showCancelButton: true,
+    confirmButtonText: '提交审核',
+    cancelButtonText: '取消'
+  }).then(function (ans) {
+    if (!ans.isConfirmed) return;
+    Swal.fire({ title: '提交中...', allowOutsideClick: false, showConfirmButton: false, didOpen: function () { Swal.showLoading(); } });
+    var payload = {
+      alarmId: rec.alarmId,
+      rr: rr,
+      rcaCategory: rcaCategory,
+      simpleNote: simpleNote,
+      rcaLink: rcaLink,
+      userName: sessionStorage.getItem('Name') || ''
+    };
+    google.script.run
+      .withSuccessHandler(function (resStr) {
+        Swal.close();
+        var res = JSON.parse(resStr || '{}');
+        if (res.success) {
+          bootstrap.Modal.getOrCreateInstance(document.getElementById('detailModal')).hide();
+          Swal.fire({ icon: 'success', title: '已提交审核', timer: 1500, showConfirmButton: false });
+          loadAllData();
+        } else {
+          Swal.fire({ icon: 'error', title: '提交失败', text: res.message || '未知错误' });
+        }
+      })
+      .withFailureHandler(function (err) {
+        Swal.close();
+        Swal.fire({ icon: 'error', title: '提交异常', text: err.message || String(err) });
+      })
+      .submitCycleLowLimitSimple(JSON.stringify(payload));
+  });
+}
+
+function submitReview(decision) {
+  var rec = getCurrentRecord();
+  if (!rec) return;
+  var comment = String($('#frmReviewComment').val() || '').trim();
+  if (decision === 'reject' && !comment) {
+    Swal.fire({ icon: 'warning', title: '请填写驳回原因', text: '驳回退回时必须填写驳回原因，系统将邮件通知提交人。' });
+    return;
+  }
+
+  var title = decision === 'approve' ? '确认审核通过并关闭报警？' : '确认驳回并退回处理人？';
+  Swal.fire({
+    title: title,
+    icon: 'question',
+    showCancelButton: true,
+    confirmButtonText: decision === 'approve' ? '审核通过' : '确认驳回',
+    cancelButtonText: '取消'
+  }).then(function (ans) {
+    if (!ans.isConfirmed) return;
+    Swal.fire({ title: '处理中...', allowOutsideClick: false, showConfirmButton: false, didOpen: function () { Swal.showLoading(); } });
+    var userName = sessionStorage.getItem('Name') || '';
+    google.script.run
+      .withSuccessHandler(function (resStr) {
+        Swal.close();
+        var res = JSON.parse(resStr || '{}');
+        if (res.success) {
+          bootstrap.Modal.getOrCreateInstance(document.getElementById('detailModal')).hide();
+          Swal.fire({ icon: 'success', title: decision === 'approve' ? '已审核关闭' : '已驳回退回', timer: 1500, showConfirmButton: false });
+          loadAllData();
+        } else {
+          Swal.fire({ icon: 'error', title: '审核操作失败', text: res.message || '未知错误' });
+        }
+      })
+      .withFailureHandler(function (err) {
+        Swal.close();
+        Swal.fire({ icon: 'error', title: '审核异常', text: err.message || String(err) });
+      })
+      .reviewCycleLowLimit(rec.alarmId, decision, comment, userName, '');
+  });
+}
+
+function toggleCapaDone() {
+  var rec = getCurrentRecord();
+  if (!rec) return;
+  var nextFlag = rec.capaDoneFlag === '是' ? '否' : '是';
+  Swal.fire({ title: '更新 CAPA 状态...', allowOutsideClick: false, showConfirmButton: false, didOpen: function () { Swal.showLoading(); } });
+  google.script.run
+    .withSuccessHandler(function (resStr) {
+      Swal.close();
+      var res = JSON.parse(resStr || '{}');
+      if (res.success) {
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('detailModal')).hide();
+        Swal.fire({ icon: 'success', title: '已更新 CAPA 状态', timer: 1200, showConfirmButton: false });
+        loadAllData();
+      } else {
+        Swal.fire({ icon: 'error', title: '更新失败', text: res.message || '未知错误' });
+      }
+    })
+    .withFailureHandler(function (err) {
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '更新异常', text: err.message || String(err) });
+    })
+    .updateCycleLowLimitCapaStatus(rec.alarmId, nextFlag, sessionStorage.getItem('Name') || '', '');
+}
+</script>

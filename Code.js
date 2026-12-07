@@ -311,6 +311,7 @@ function doGet(e) {
   Route.path("EDS_TaskList", loadEDSTaskList);
   Route.path("EDS_MyTasks", loadEDSMyTasks);
   Route.path("CycleMonitor", loadCycleMonitor);
+  Route.path("CycleLowLimitCloseloop", loadCycleLowLimitCloseloop);
   Route.path("TaskMonitor", loadTaskMonitor);
   Route.path("NPI_ProcessRecord", loadNPIProcessRecord);
   Route.path("NPI_Dashboard", loadNPIDashboard);
@@ -1600,6 +1601,18 @@ function loadCycleMonitor(webPage, id, name, process) {
     intoWebType: process || ""
   })
     .setTitle("注塑周期监控 | Cycle Monitor")
+    .setFaviconUrl(webIconUrl);
+}
+
+function loadCycleLowLimitCloseloop(webPage, id, name, process) {
+  let pageUrl = webPage || getReleaseWebPage();
+  return render("CycleLowLimitCloseloop", {
+    webPage: pageUrl,
+    intoWebID: id || "",
+    intoWebName: name || "",
+    intoWebType: process || ""
+  })
+    .setTitle("周期低下限闭环 | Cycle Low-Limit Closeloop")
     .setFaviconUrl(webIconUrl);
 }
 

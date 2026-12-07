@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <?!=include("Kez_Bootstrap@5.3.1_css");?>
+  <?!=include("Kez_datatables@1.11.5_css");?>
+  <?!=include("kez_Datatables_css");?>
+  <?!=include("Kez_Select2@4.0.13_css");?>
+  <?!=include("Kez_Select2-bootstrap_css");?>
+  <?!=include("CSS");?>
+  <?!=include("Kez_sweetalert2_js");?>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+  <style>
+    html, body { margin:0; padding:0; }
+    body { background:#f5f6f8; color:#333; font-size:13px; }
+    .welcome-bar {
+      background:#fff; border-left:4px solid #E60012; padding:10px 18px;
+      margin:12px 0; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,.04);
+      display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
+    }
+    .welcome-bar .greet { color:#333; font-size:15px; }
+    .welcome-bar .greet #name { color:#E60012; font-weight:600; }
+    .kpi-grid {
+      display:grid; grid-template-columns:repeat(6, 1fr); gap:10px; margin-bottom:12px;
+    }
+    .kpi-card {
+      background:#fff; border-radius:6px; padding:12px 14px; cursor:pointer;
+      box-shadow:0 1px 3px rgba(0,0,0,.05); border-top:3px solid #dee2e6;
+      transition:transform .15s, box-shadow .15s;
+    }
+    .kpi-card:hover { transform:translateY(-2px); box-shadow:0 3px 10px rgba(0,0,0,.08); }
+    .kpi-card.active { outline:2px solid #E60012; }
+    .kpi-card.kpi-total { border-top-color:#343a40; }
+    .kpi-card.kpi-pending { border-top-color:#fd7e14; }
+    .kpi-card.kpi-review { border-top-color:#0d6efd; }
+    .kpi-card.kpi-closed { border-top-color:#198754; }
+    .kpi-card.kpi-capa { border-top-color:#dc3545; }
+    .kpi-card.kpi-qa { border-top-color:#ffc107; }
+    .kpi-label { font-size:12px; color:#6c757d; margin-bottom:4px; }
+    .kpi-val { font-size:22px; font-weight:700; color:#212529; line-height:1.1; }
+    .kpi-sub { font-size:11px; color:#6c757d; margin-top:4px; }
+    .filter-bar {
+      background:#fff; border-radius:6px; padding:10px 14px; margin-bottom:12px;
+      box-shadow:0 1px 3px rgba(0,0,0,.04); display:flex; flex-wrap:wrap; gap:10px; align-items:end;
+    }
+    .filter-bar .filter-item { display:flex; flex-direction:column; gap:3px; min-width:130px; }
+    .filter-bar label { font-size:11px; color:#6c757d; font-weight:600; margin:0; }
+    .table-card {
+      background:#fff; border-radius:6px; padding:12px; box-shadow:0 1px 3px rgba(0,0,0,.05);
+    }
+    .badge-status { font-size:11px; padding:4px 8px; border-radius:4px; font-weight:600; }
+    .info-grid {
+      display:grid; grid-template-columns:repeat(4, 1fr); gap:8px;
+      background:#f8f9fa; padding:10px; border-radius:6px; border:1px solid #e9ecef;
+    }
+    .info-item .lbl { font-size:11px; color:#6c757d; }
+    .info-item .val { font-size:13px; font-weight:600; color:#212529; word-break:break-all; }
+    .section-box {
+      border:1px solid #dee2e6; border-radius:6px; padding:12px; margin-top:12px; background:#fff;
+    }
+    .section-box-title {
+      font-size:13px; font-weight:700; color:#343a40; border-left:3px solid #E60012;
+      padding-left:8px; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between;
+    }
+    .chart-box { width:100%; height:240px; }
+    @media (max-width:992px) {
+      .kpi-grid { grid-template-columns:repeat(3, 1fr); }
+      .info-grid { grid-template-columns:repeat(2, 1fr); }
+    }
+    @media (max-width:576px) {
+      .kpi-grid { grid-template-columns:repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <nav class="navbar navbar-expand-lg bg-nav">
+    <div class="container-fluid">
+      <a class="navbar-brand" style="display:flex;align-items:center;gap:12px;text-decoration:none;">
+        <?!=include("ColgateLogo");?>
+        <span style="color:white;font-family:Arial,Helvetica,sans-serif;line-height:1.2;">
+          <span style="font-size:xx-large;font-weight:bold;">周期低下限闭环</span><br>
+          <span style="font-size:14px;font-weight:400;opacity:0.85;">Cycle Low-Limit Closeloop</span>
+        </span>
+      </a>
+    </div>
+  </nav>
+
+  <div class="container-fluid px-3 pb-4">
+    <div class="welcome-bar">
+      <div class="greet">
+        <span id="name"></span>，欢迎进入注塑周期低下限闭环管理 / Cycle Low-Limit Closeloop
+        <span id="roleBadge" class="badge bg-secondary ms-2" style="font-size:11px;"></span>
+      </div>
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-sm btn-outline-danger" id="btnGoCycleMonitor">
+          <i class="bi bi-graph-up"></i> 周期散点监控
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="btnRefresh">
+          <i class="bi bi-arrow-clockwise"></i> 刷新
+        </button>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card kpi-total" data-kpi="ALL">
+        <div class="kpi-label">总报警数 / Total</div>
+        <div class="kpi-val" id="kpiTotal">0</div>
+        <div class="kpi-sub">连续20模低于下限</div>
+      </div>
+      <div class="kpi-card kpi-pending" data-kpi="待处理">
+        <div class="kpi-label">待处理 / Pending</div>
+        <div class="kpi-val text-warning" id="kpiPending">0</div>
+        <div class="kpi-sub" id="kpiResponseOverdueSub">响应超期: 0</div>
+      </div>
+      <div class="kpi-card kpi-review" data-kpi="待审核">
+        <div class="kpi-label">待审核 / Review</div>
+        <div class="kpi-val text-primary" id="kpiReview">0</div>
+        <div class="kpi-sub">等待审核人确认</div>
+      </div>
+      <div class="kpi-card kpi-closed" data-kpi="已关闭">
+        <div class="kpi-label">已关闭 / Closed</div>
+        <div class="kpi-val text-success" id="kpiClosed">0</div>
+        <div class="kpi-sub" id="kpiCloseRateSub">闭环率: 0%</div>
+      </div>
+      <div class="kpi-card kpi-capa" data-kpi="CAPA逾期">
+        <div class="kpi-label">CAPA 逾期跟踪</div>
+        <div class="kpi-val text-danger" id="kpiCapaOverdue">0</div>
+        <div class="kpi-sub">超过计划完成日期</div>
+      </div>
+      <div class="kpi-card kpi-qa" data-kpi="QA未处置">
+        <div class="kpi-label">QA 未处置提示</div>
+        <div class="kpi-val text-warning" id="kpiQaUndisposed">0</div>
+        <div class="kpi-sub">仅提示，不阻塞设备闭环</div>
+      </div>
+    </div>
+
+    <!-- Filter Bar -->
+    <div class="filter-bar">
+      <div class="filter-item">
+        <label>车间 / Workshop</label>
+        <select class="form-select form-select-sm" id="fltWorkshop">
+          <option value="">全部</option>
+          <option value="TB1">TB1</option>
+          <option value="TB2">TB2</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label>闭环状态 / Status</label>
+        <select class="form-select form-select-sm" id="fltStatus">
+          <option value="">全部</option>
+          <option value="待处理">待处理</option>
+          <option value="待审核">待审核</option>
+          <option value="已关闭">已关闭</option>
+          <option value="响应超期">响应超期 (&gt;3天待处理)</option>
+          <option value="CAPA逾期">CAPA 计划逾期</option>
+          <option value="QA未处置">QA 未处置</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label>R&amp;R 归属</label>
+        <select class="form-select form-select-sm" id="fltRR">
+          <option value="">全部</option>
+          <option value="__EMPTY__">未填写</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label>开始日期</label>
+        <input type="date" class="form-control form-control-sm" id="fltDateFrom">
+      </div>
+      <div class="filter-item">
+        <label>结束日期</label>
+        <input type="date" class="form-control form-control-sm" id="fltDateTo">
+      </div>
+      <div class="filter-item" style="flex:1;min-width:180px;">
+        <label>搜索（报警编号 / 机台 / SKU / 跟进人）</label>
+        <input type="text" class="form-control form-control-sm" id="fltKeyword" placeholder="输入关键字筛选...">
+      </div>
+      <div>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="btnResetFilter">重置</button>
+      </div>
+    </div>
+
+    <!-- Data Table -->
+    <div class="table-card">
+      <table id="closeloopTable" class="table table-sm table-hover table-bordered w-100 align-middle">
+        <thead class="table-light">
+          <tr>
+            <th>报警编号</th>
+            <th>日期 / 班次</th>
+            <th>车间 / 机台</th>
+            <th>SKU / 产品</th>
+            <th>标准 vs 最低</th>
+            <th>QA 处置</th>
+            <th>R&amp;R</th>
+            <th>RCA 分类</th>
+            <th>闭环状态</th>
+            <th>计划完成日</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Detail / Closeloop Modal -->
+  <div class="modal fade" id="detailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header bg-dark text-white py-2">
+          <h6 class="modal-title mb-0" id="detailModalTitle">报警详情与闭环处理</h6>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div id="rejectAlertBox" class="alert alert-danger py-2 mb-2" style="display:none;"></div>
+          <div id="qaUndisposedAlertBox" class="alert alert-warning py-2 mb-2" style="display:none;">
+            <i class="bi bi-exclamation-triangle-fill"></i>
+            <strong>QA 尚未填写处置结论</strong>（与设备侧闭环完全解耦，不阻塞提交或审核关闭）。
+          </div>
+
+          <!-- 1. 报警信息 + 20模曲线 -->
+          <div class="section-box mt-0">
+            <div class="section-box-title">
+              <span>1. 报警基础信息与连续 20 模周期曲线</span>
+              <span class="badge bg-secondary" id="detFreezeReason"></span>
+            </div>
+            <div class="info-grid" id="detAlarmGrid"></div>
+            <div class="mt-2 p-2 bg-light rounded border">
+              <div><strong>班组现场原因分析：</strong><span id="detOnSiteCause">-</span></div>
+              <div class="mt-1"><strong>班组解决措施：</strong><span id="detOnSiteAction">-</span></div>
+            </div>
+            <div class="mt-2">
+              <div class="chart-box" id="cycle20Chart"></div>
+            </div>
+          </div>
+
+          <!-- 2. QA 只读信息 -->
+          <div class="section-box">
+            <div class="section-box-title">
+              <span>2. QA 隔离检验信息（只读）</span>
+            </div>
+            <div class="info-grid" id="detQaGrid"></div>
+          </div>
+
+          <!-- 3. 设备侧闭环填报 -->
+          <div class="section-box">
+            <div class="section-box-title">
+              <span>3. 设备 / 工程侧闭环处理</span>
+              <span id="detStatusBadge"></span>
+            </div>
+            <div class="row g-2 align-items-end">
+              <div class="col-md-4">
+                <label class="form-label fw-bold mb-1">R&amp;R 责任归属 <span class="text-danger">*</span></label>
+                <select class="form-select form-select-sm" id="frmRR"></select>
+              </div>
+              <div class="col-md-8">
+                <label class="form-label fw-bold mb-1">RCA 分类 / 简述 <span class="text-danger">*</span></label>
+                <select class="form-select form-select-sm" id="frmRcaCategory"></select>
+              </div>
+            </div>
+
+            <!-- Equipment 分支 -->
+            <div id="branchEquipment" class="mt-3 p-3 border rounded bg-light" style="display:none;">
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div>
+                  <div class="fw-bold text-danger">
+                    <i class="bi bi-file-earmark-medical"></i> Equipment 强管控流程（复用故障报告 5-Why + CAPA 模板）
+                  </div>
+                  <div class="text-muted small mt-1">
+                    必须通过故障报告模板填写 5-Why 分析与 CAPA 改善措施（含计划完成日期），提交后自动生成 PDF 并进入待审核。
+                  </div>
+                </div>
+                <div class="d-flex gap-2">
+                  <a id="btnPreviewRcaPdf" href="#" target="_blank" class="btn btn-sm btn-outline-primary" style="display:none;">
+                    <i class="bi bi-file-pdf"></i> 查看 RCA 文档
+                  </a>
+                  <button type="button" class="btn btn-sm btn-danger" id="btnOpenTemplate">
+                    <i class="bi bi-pencil-square"></i> 打开故障报告模板填写/编辑 RCA
+                  </button>
+                </div>
+              </div>
+              <div class="mt-2 small" id="detEquipmentSummary"></div>
+            </div>
+
+            <!-- 非 Equipment 分支 -->
+            <div id="branchSimple" class="mt-3 p-3 border rounded bg-light" style="display:none;">
+              <div class="mb-2">
+                <label class="form-label fw-bold mb-1">原因与处理说明 <span class="text-danger">*</span></label>
+                <textarea class="form-control form-control-sm" id="frmSimpleNote" rows="3" placeholder="请说明非设备原因的具体判定依据或标准更新情况..."></textarea>
+              </div>
+              <div class="mb-2">
+                <label class="form-label fw-bold mb-1">RCA Link（选填）</label>
+                <input type="url" class="form-control form-control-sm" id="frmSimpleLink" placeholder="如有外部文档链接可粘贴于此（选填）">
+              </div>
+              <div class="d-flex justify-content-end">
+                <button type="button" class="btn btn-sm btn-primary" id="btnSubmitSimple">
+                  <i class="bi bi-send"></i> 提交审核
+                </button>
+              </div>
+            </div>
+
+            <!-- 已关闭时的只读与 CAPA 状态跟踪 -->
+            <div id="closedSummaryBox" class="mt-3 p-3 border rounded bg-light" style="display:none;">
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div id="closedDetailText" class="small"></div>
+                <div class="d-flex gap-2 align-items-center">
+                  <a id="btnClosedRcaLink" href="#" target="_blank" class="btn btn-sm btn-outline-primary" style="display:none;">
+                    <i class="bi bi-box-arrow-up-right"></i> 打开 RCA Link
+                  </a>
+                  <button type="button" class="btn btn-sm btn-outline-success" id="btnToggleCapaDone" style="display:none;"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. 审核操作区 -->
+          <div class="section-box border-primary" id="reviewPanel" style="display:none;">
+            <div class="section-box-title text-primary">
+              <span>4. 审核人确认区（待审核）</span>
+            </div>
+            <div id="reviewContentSummary" class="small mb-2 p-2 bg-light rounded border"></div>
+            <div class="mb-2">
+              <label class="form-label fw-bold mb-1">审核意见 / 驳回原因（驳回时必填）</label>
+              <textarea class="form-control form-control-sm" id="frmReviewComment" rows="2" placeholder="通过可留空或填备注；驳回请写明退回修改要求..."></textarea>
+            </div>
+            <div class="d-flex justify-content-end gap-2">
+              <button type="button" class="btn btn-sm btn-outline-danger" id="btnReject">
+                <i class="bi bi-x-circle"></i> 驳回退回
+              </button>
+              <button type="button" class="btn btn-sm btn-success" id="btnApprove">
+                <i class="bi bi-check-circle"></i> 审核通过（关闭）
+              </button>
+            </div>
+          </div>
+
+          <!-- 5. 流转日志 -->
+          <div class="section-box">
+            <div class="section-box-title">
+              <span>5. 流转操作日志</span>
+              <button class="btn btn-link btn-sm p-0" type="button" data-bs-toggle="collapse" data-bs-target="#auditLogCollapse">展开 / 收起</button>
+            </div>
+            <div class="collapse show" id="auditLogCollapse">
+              <table class="table table-sm table-bordered mb-0" style="font-size:12px;">
+                <thead class="table-light">
+                  <tr>
+                    <th style="width:145px;">时间</th>
+                    <th style="width:160px;">操作人</th>
+                    <th style="width:160px;">动作</th>
+                    <th style="width:130px;">状态变化</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody id="detAuditLogBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.__CLL_PAGE_CTX = {
+      webPage: <?= JSON.stringify(webPage || '') ?>,
+      id: <?= JSON.stringify(intoWebID || '') ?>,
+      name: <?= JSON.stringify(intoWebName || '') ?>,
+      process: <?= JSON.stringify(intoWebType || '') ?>
+    };
+  </script>
+  <?!=include("Kez_jquery@3.6.4_js") ?>
+  <?!=include("Kez_bootstrap@5.3.1_js") ?>
+  <?!=include("Kez_datatables@1.13.6_js") ?>
+  <?!=include("Kez_select2@4.0.13_js") ?>
+  <?!=include("Kez_sweetalert2_js") ?>
+  <?!=include("Kez_ECharts_js") ?>
+  <?!=include("CycleLowLimitCloseloop-js") ?>
+</body>
+</html>

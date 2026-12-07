@@ -741,7 +741,76 @@ $(document).ready(function () {
       google.script.url.getLocation(function(loc) {
         const p = loc.parameter || {};
         const isEditMode = p.editMode === '1';
+        const isCycleLowLimit = p.source === 'CycleLowLimit' && !!p.alarmId;
         window._isEditMode = isEditMode;
+        window._cycleLowLimitMode = isCycleLowLimit;
+        window._cycleLowLimitAlarmId = p.alarmId || '';
+        window._cycleLowLimitRcaCategory = p.rcaCategory ? decodeURIComponent(p.rcaCategory) : '';
+
+        if (isCycleLowLimit) {
+          draftKey = 'cll_draft_' + p.alarmId;
+          $('#fld_case_code').val(p.alarmId).prop('readonly', true).addClass('bg-secondary bg-opacity-10 text-muted');
+          $('#btnSubmit').text('提交闭环审核 / Submit Closeloop');
+          $('.navbar-brand > span').html('<span style="font-size:xx-large;font-weight:bold;">周期低下限 RCA</span><br><span style="font-size:14px;font-weight:400;opacity:0.85;">Cycle Low-Limit RCA Template</span>');
+
+          Swal.fire({
+            title: swalTitle('加载报警数据中...', 'Loading Alarm Data...'),
+            html: swalHtml('正在加载周期低下限预填信息，请稍候。', 'Fetching cycle low-limit alarm data, please wait.'),
+            allowOutsideClick: false,
+            showConfirmButton: false,
+            didOpen: function() { Swal.showLoading(); }
+          });
+
+          google.script.run
+            .withSuccessHandler(function(r) {
+              Swal.close();
+              const result = JSON.parse(r || '{}');
+              if (result.success && result.formData) {
+                if (!window._cycleLowLimitRcaCategory && result.rcaCategory) {
+                  window._cycleLowLimitRcaCategory = result.rcaCategory;
+                }
+                if (result.formData.aem_no) {
+                  $('#fld_aem_no').val(result.formData.aem_no).prop('readonly', true).addClass('bg-secondary bg-opacity-10 text-muted');
+                }
+                if (result.formData.case_code) {
+                  $('#fld_case_code').val(result.formData.case_code).prop('readonly', true).addClass('bg-secondary bg-opacity-10 text-muted');
+                }
+                restoreFormData(result.formData);
+                if (!$('#fld_time_used').val()) $('#fld_time_used').val('0');
+                if (result.formData.photo) $('#photo_preview').attr('src', result.formData.photo).show();
+                if (result.rejectReason) {
+                  Swal.fire({
+                    icon: 'warning',
+                    title: '上次审核驳回原因',
+                    text: result.rejectReason
+                  });
+                } else {
+                  const savedCll = localStorage.getItem(draftKey);
+                  if (savedCll && result.mode !== 'edit') {
+                    Swal.fire({
+                      title: '发现未提交草稿 / Draft Found',
+                      text: '检测到上次未提交的草稿，是否恢复？/ Restore last draft?',
+                      icon: 'question',
+                      showCancelButton: true,
+                      confirmButtonText: '恢复 / Restore',
+                      cancelButtonText: '忽略 / Ignore'
+                    }).then(function(ans) {
+                      if (ans.isConfirmed) restoreFormData(JSON.parse(savedCll));
+                    });
+                  }
+                }
+              } else {
+                Swal.fire({ title: '加载失败 / Load Failed', text: result.message || '无法获取报警数据', icon: 'error' });
+              }
+            })
+            .withFailureHandler(function(e) {
+              Swal.close();
+              Swal.fire({ title: '加载失败 / Load Failed', text: e.message, icon: 'error' });
+            })
+            .getCycleLowLimitTemplateData(p.alarmId);
+
+          return;
+        }
 
         if (p.reportId) {
           draftKey = isEditMode ? 'fr_draft_edit_' + p.reportId : 'fr_draft_' + p.reportId;
@@ -1009,7 +1078,9 @@ $(document).ready(function () {
 
     Swal.fire({
       title: '确认提交 / Confirm Submit',
-      text: '提交后数据将写入记录表 / Data will be saved to records',
+      text: window._cycleLowLimitMode
+        ? '提交后将生成 RCA PDF 并推送审核人审批 / PDF will be generated and sent for review'
+        : '提交后数据将写入记录表 / Data will be saved to records',
       icon: 'question',
       showCancelButton: true,
       confirmButtonText: '提交 / Submit',
@@ -1017,6 +1088,39 @@ $(document).ready(function () {
     }).then(function(res) {
       if (!res.isConfirmed) return;
       Swal.fire({ title: '提交中... / Submitting...', allowOutsideClick: false, didOpen: function() { Swal.showLoading(); } });
+      if (window._cycleLowLimitMode) {
+        data._source = 'CycleLowLimit';
+        data.alarmId = window._cycleLowLimitAlarmId;
+        data.rr = 'Equipment';
+        data.rcaCategory = window._cycleLowLimitRcaCategory || '设备故障';
+        data._submittedByName = sessionStorage.getItem('Name') || '';
+        data._submittedByEmail = '';
+        google.script.run
+          .withSuccessHandler(function(r) {
+            Swal.close();
+            const result = JSON.parse(r || '{}');
+            if (result.success) {
+              localStorage.removeItem(draftKey);
+              Swal.fire({
+                title: '提交审核成功 / Submitted',
+                html: 'RCA 报告已生成 PDF 并提交审核<br>PDF generated and submitted for review.<br><br>' +
+                  '<a href="' + result.fileUrl + '" target="_blank">' + result.fileName + '</a>',
+                icon: 'success',
+                confirmButtonText: '返回闭环列表 / Back to Closeloop'
+              }).then(function() {
+                window.location.href = (sessionStorage.getItem('siWebPage') || '') + '?v=CycleLowLimitCloseloop&alarmId=' + encodeURIComponent(window._cycleLowLimitAlarmId);
+              });
+            } else {
+              Swal.fire({ title: '提交失败 / Failed', text: result.message, icon: 'error', confirmButtonText: '确定 / OK' });
+            }
+          })
+          .withFailureHandler(function(e) {
+            Swal.close();
+            Swal.fire({ title: '提交失败 / Failed', text: e.message, icon: 'error', confirmButtonText: '确定 / OK' });
+          })
+          .submitCycleLowLimitRCA(JSON.stringify(data));
+        return;
+      }
       google.script.run
         .withSuccessHandler(function(r) {
           Swal.close();
