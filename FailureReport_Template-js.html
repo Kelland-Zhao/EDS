@@ -1101,14 +1101,17 @@ $(document).ready(function () {
             const result = JSON.parse(r || '{}');
             if (result.success) {
               localStorage.removeItem(draftKey);
+              const backUrl = (result.webPage || sessionStorage.getItem('siWebPage') || '')
+                + '?v=CycleLowLimitCloseloop&alarmId=' + encodeURIComponent(window._cycleLowLimitAlarmId);
               Swal.fire({
                 title: '提交审核成功 / Submitted',
                 html: 'RCA 报告已生成 PDF 并提交审核<br>PDF generated and submitted for review.<br><br>' +
-                  '<a href="' + result.fileUrl + '" target="_blank">' + result.fileName + '</a>',
+                  '<a href="' + result.fileUrl + '" target="_blank">' + result.fileName + '</a>' +
+                  '<br><br><a href="' + backUrl + '" target="_top">返回周期低下限闭环台 / Back to Closeloop</a>',
                 icon: 'success',
                 confirmButtonText: '返回闭环列表 / Back to Closeloop'
               }).then(function() {
-                window.location.href = (sessionStorage.getItem('siWebPage') || '') + '?v=CycleLowLimitCloseloop&alarmId=' + encodeURIComponent(window._cycleLowLimitAlarmId);
+                window.open(backUrl, '_top');
               });
             } else {
               Swal.fire({ title: '提交失败 / Failed', text: result.message, icon: 'error', confirmButtonText: '确定 / OK' });

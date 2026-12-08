@@ -103,6 +103,28 @@ $(document).ready(function () {
 
   $('#frmRR').on('change', handleRRBranchToggle);
 
+  $('#btnQuickEquipmentRca').on('click', function () {
+    $('#frmRR').val('Equipment').trigger('change');
+    var rcaCat = String($('#frmRcaCategory').val() || '').trim();
+    if (rcaCat) {
+      $('#btnOpenTemplate').trigger('click');
+    } else {
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'info',
+        title: '已切换为 Equipment，请先选择或输入 RCA 分类后再点击“打开故障报告模板”',
+        timer: 3200,
+        showConfirmButton: false
+      });
+      if ($('#frmRcaCategory').hasClass('select2-hidden-accessible')) {
+        $('#frmRcaCategory').select2('open');
+      } else {
+        $('#frmRcaCategory').focus();
+      }
+    }
+  });
+
   $('#btnOpenTemplate').on('click', function () {
     var rec = getCurrentRecord();
     if (!rec) return;
@@ -115,7 +137,7 @@ $(document).ready(function () {
     var targetUrl = base + '?v=FailureReport_Template&source=CycleLowLimit'
       + '&alarmId=' + encodeURIComponent(rec.alarmId)
       + '&rcaCategory=' + encodeURIComponent(rcaCat);
-    window.location.href = targetUrl;
+    window.open(targetUrl, '_blank');
   });
 
   $('#btnSubmitSimple').on('click', submitSimpleClosure);
@@ -306,7 +328,7 @@ function renderTable() {
 
     var prod = [r.sku, r.productName].filter(Boolean).join(' / ') || '-';
     var cycleCmp = (r.standardVal || '-') + 's / ' + (r.minActual !== null ? '<span class="text-danger fw-bold">' + r.minActual + 's</span>' : '-');
-    var btnLabel = (r.status === '待审核' && cllState.permissions.isReviewer) ? '审核' : (r.status === '待处理' ? '处理' : '查看');
+    var btnLabel = (r.status === '待审核' && cllState.permissions.isReviewer) ? '审核' : (r.status === '待处理' ? '处理 / 填RCA' : '查看');
     var btnClass = (r.status === '待审核' && cllState.permissions.isReviewer) ? 'btn-primary' : (r.status === '待处理' ? 'btn-danger' : 'btn-outline-secondary');
 
     return [
@@ -499,18 +521,22 @@ function openDetailModal(alarmId) {
 function handleRRBranchToggle() {
   var rec = getCurrentRecord();
   if (!rec || rec.status !== '待处理') {
+    $('#branchSelectHint').hide();
     $('#branchEquipment').hide();
     $('#branchSimple').hide();
     return;
   }
   var rr = $('#frmRR').val();
   if (!rr) {
+    $('#branchSelectHint').show();
     $('#branchEquipment').hide();
     $('#branchSimple').hide();
   } else if (rr === 'Equipment') {
+    $('#branchSelectHint').hide();
     $('#branchEquipment').show();
     $('#branchSimple').hide();
   } else {
+    $('#branchSelectHint').hide();
     $('#branchEquipment').hide();
     $('#branchSimple').show();
   }

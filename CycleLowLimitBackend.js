@@ -1011,7 +1011,8 @@ function submitCycleLowLimitRCA(dataStr) {
       alarmId: alarmId,
       fileUrl: fileUrl,
       fileName: fileName,
-      status: '待审核'
+      status: '待审核',
+      webPage: getReleaseWebPage()
     });
   } catch (e) {
     return JSON.stringify({ success: false, message: e.message || String(e) });
