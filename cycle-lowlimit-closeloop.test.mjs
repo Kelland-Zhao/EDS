@@ -321,3 +321,83 @@ test('端到端流程：Equipment 提交生成PDF不写Failure_Database、越权
   assert.equal(appRes.status, '已关闭');
   assert.equal(clRows[1][4], '已关闭');
 });
+
+test('validateCycleLowLimitAssignment_ 拦截空责任人和已关闭报警', () => {
+  const sb = createSandbox();
+  assert.equal(sb.validateCycleLowLimitAssignment_('CT_1', '', '待处理').valid, false);
+  assert.equal(sb.validateCycleLowLimitAssignment_('CT_1', '张三【z@colpal.com】', '已关闭').valid, false);
+  assert.equal(sb.validateCycleLowLimitAssignment_('CT_1', '张三【z@colpal.com】', '待处理').valid, true);
+  assert.equal(sb.validateCycleLowLimitAssignment_('CT_1', '张三【z@colpal.com】', '待审核').valid, true);
+});
+
+test('责任人分配流程：更新Owner列、发通知邮件、模板自动预填分析人', () => {
+  const qaRows = [
+    ['报警编号','报警类型','车间','班次','日期','报警时间','产品名称','SKU','机台号','参数类型','实际值','标准值','差异','原因分析','解决措施','状态','跟进人','冻结原因','是否停机','处置'],
+    ['CT_ASSIGN1','IoT','TB2','1','2026-12-06','09:10:00','','C002','H2HTA652','周期','42.1, 42.3','44.0','-1.9, -1.7','其它','待查','关注','丁志伟','周期连续20模低于下限','否','']
+  ];
+  const cfgRows = [
+    ['Key','Value','Description'],
+    ['ReviewerEmails','kelland_zhao@colpal.com',''],
+    ['RROptions','Equipment,非最新标准',''],
+    ['ResponseOverdueDays','3',''],
+    ['PdfFolderId','FOLDER_123','']
+  ];
+  const clRows = [
+    ['AlarmID','RR','RCALink','RCACategory','Status','SimpleNote','ActionSummary','Owner','PlanDueDate','CapaDoneFlag','TemplateJSON','PdfFileId','PdfVersion','SubmittedBy','SubmittedAt','ReviewedBy','ReviewedAt','RejectReason','AuditLogJSON','UpdatedAt'],
+    ['CT_ASSIGN1','','','','待处理','','','','','否','','','','','','','','','[]','2026-12-07 22:50:00']
+  ];
+  const userRows = [
+    ['CAT'],
+    ['H'],
+    ['','卢少辉','','','','','','','','andy_lu@colpal.com','','','','','INJ'],
+    ['','丁志伟','','','','','','','','ding@colpal.com','','','','','INJ']
+  ];
+
+  function makeSheet(table) {
+    return {
+      getLastColumn: () => table[0].length,
+      getLastRow: () => table.length,
+      getDataRange: () => ({ getDisplayValues: () => table, getValues: () => table }),
+      getRange: (r, c, nr, nc) => ({
+        getDisplayValues: () => table.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc)),
+        getValues: () => table.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc)),
+        setValues: (vals) => {
+          for (let i = 0; i < nr; i++) table[r - 1 + i] = vals[i].slice();
+        }
+      }),
+      appendRow: (row) => table.push(row)
+    };
+  }
+
+  const ssMap = {
+    '12cIXDb8HXrjnnohakO61Jwg0y7JliaLknX3awkFiYVA': {
+      getSheetByName: (n) => {
+        if (n === '班组QA记录表') return makeSheet(qaRows);
+        if (n === 'EDS_Config') return makeSheet(cfgRows);
+        if (n === 'EDS_Closeloop') return makeSheet(clRows);
+        return null;
+      }
+    },
+    'PERM_SS': {
+      getSheetByName: (n) => n === 'userID' ? makeSheet(userRows) : null
+    }
+  };
+
+  const sb = createSandbox({ activeEmail: 'andy_lu@colpal.com', ssMap });
+  const assignRes = JSON.parse(sb.assignCycleLowLimitOwner('CT_ASSIGN1', '丁志伟【ding@colpal.com】', '请优先排查双机机械手同步', '卢少辉', 'andy_lu@colpal.com'));
+  assert.equal(assignRes.success, true);
+  assert.equal(assignRes.ownerName, '丁志伟');
+  assert.equal(assignRes.emailed, true);
+  assert.equal(clRows[1][7], '丁志伟【ding@colpal.com】');
+
+  const logs = JSON.parse(clRows[1][18]);
+  assert.equal(logs[logs.length - 1].action, '分配责任人');
+  assert.equal(sb._sentEmails.length, 1);
+  assert.equal(sb._sentEmails[0].to, 'ding@colpal.com');
+  assert.ok(sb._sentEmails[0].htmlBody.includes('alarmId=CT_ASSIGN1'));
+
+  // 打开模板时自动预填分析人
+  const tplRes = JSON.parse(sb.getCycleLowLimitTemplateData('CT_ASSIGN1'));
+  assert.equal(tplRes.success, true);
+  assert.equal(tplRes.formData.analyst, '丁志伟【ding@colpal.com】');
+});

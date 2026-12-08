@@ -7,6 +7,7 @@ var cllState = {
   filtered: [],
   config: {},
   permissions: {},
+  assignableUsers: [],
   webPage: '',
   table: null,
   chart: null,
@@ -79,7 +80,7 @@ $(document).ready(function () {
     applyFilters();
   });
 
-  $('#fltWorkshop, #fltStatus, #fltRR, #fltDateFrom, #fltDateTo').on('change', function () {
+  $('#fltWorkshop, #fltStatus, #fltRR, #fltOwner, #fltDateFrom, #fltDateTo').on('change', function () {
     cllState.activeKpi = $('#fltStatus').val() || 'ALL';
     $('.kpi-card').removeClass('active');
     $('.kpi-card[data-kpi="' + cllState.activeKpi + '"]').addClass('active');
@@ -92,6 +93,7 @@ $(document).ready(function () {
     $('#fltWorkshop').val('');
     $('#fltStatus').val('');
     $('#fltRR').val('');
+    $('#fltOwner').val('');
     $('#fltDateFrom').val('');
     $('#fltDateTo').val('');
     $('#fltKeyword').val('');
@@ -100,6 +102,11 @@ $(document).ready(function () {
     $('.kpi-card[data-kpi="ALL"]').addClass('active');
     applyFilters();
   });
+
+  $('#btnAssignOwner').on('click', function () {
+    assignOwner(String($('#frmOwner').val() || '').trim());
+  });
+  $('#btnClaimSelf').on('click', claimSelfOwner);
 
   $('#frmRR').on('change', handleRRBranchToggle);
 
@@ -174,6 +181,7 @@ function loadAllData() {
         cllState.records = res.records || [];
         cllState.config = res.config || {};
         cllState.permissions = res.permissions || {};
+        cllState.assignableUsers = res.assignableUsers || [];
         cllState.webPage = res.webPage || sessionStorage.getItem('siWebPage') || '';
         if (cllState.webPage) sessionStorage.setItem('siWebPage', cllState.webPage);
 
@@ -240,6 +248,48 @@ function populateFilterOptions() {
     placeholder: '选择高频分类或直接输入新分类...',
     dropdownParent: $('#detailModal')
   });
+
+  // 责任人筛选下拉
+  var fltOwnerVal = $('#fltOwner').val();
+  var ownerNames = [];
+  var ownerSeen = Object.create(null);
+  cllState.records.forEach(function (r) {
+    if (r.ownerName && !ownerSeen[r.ownerName]) {
+      ownerSeen[r.ownerName] = true;
+      ownerNames.push(r.ownerName);
+    }
+  });
+  ownerNames.sort(function (a, b) { return a.localeCompare(b, 'zh-CN'); });
+  var fltOwnerHtml = '<option value="">全部</option><option value="__MINE__">只看指派给我</option><option value="__UNASSIGNED__">未分配</option>';
+  ownerNames.forEach(function (n) {
+    fltOwnerHtml += '<option value="' + escHtml(n) + '">' + escHtml(n) + '</option>';
+  });
+  $('#fltOwner').html(fltOwnerHtml).val(fltOwnerVal);
+
+  // 责任人分配 Select2 下拉
+  var ownerOptsHtml = '<option value="">-- 请选择责任人 --</option>';
+  (cllState.assignableUsers || []).forEach(function (u) {
+    ownerOptsHtml += '<option value="' + escHtml(u.display) + '">' + escHtml(u.display) + '</option>';
+  });
+  var $owner = $('#frmOwner');
+  if ($owner.hasClass('select2-hidden-accessible')) $owner.select2('destroy');
+  $owner.html(ownerOptsHtml).select2({
+    theme: 'bootstrap',
+    width: '100%',
+    placeholder: '选择责任人（支持姓名搜索）...',
+    dropdownParent: $('#detailModal'),
+    templateResult: function (data) {
+      if (!data.id) return data.text;
+      var m = String(data.text || '').match(/^(.*)【(.*)】$/);
+      if (!m) return data.text;
+      return $('<div><div style="font-weight:600;line-height:1.2;">' + escHtml(m[1].trim()) + '</div><div style="font-size:11px;color:#6c757d;line-height:1.2;">' + escHtml(m[2].trim()) + '</div></div>');
+    },
+    templateSelection: function (data) {
+      if (!data.id) return data.text;
+      var m = String(data.text || '').match(/^([^【]+)/);
+      return m ? m[1].trim() : data.text;
+    }
+  });
 }
 
 function renderKpis(kpi) {
@@ -264,9 +314,12 @@ function applyFilters() {
   var ws = $('#fltWorkshop').val();
   var st = $('#fltStatus').val();
   var rr = $('#fltRR').val();
+  var ownerFlt = $('#fltOwner').val();
   var df = $('#fltDateFrom').val();
   var dt = $('#fltDateTo').val();
   var kw = String($('#fltKeyword').val() || '').trim().toLowerCase();
+  var myName = String((cllState.permissions && cllState.permissions.name) || '').trim();
+  var myEmail = String((cllState.permissions && cllState.permissions.email) || '').trim().toLowerCase();
 
   cllState.filtered = cllState.records.filter(function (r) {
     if (ws && r.workshop !== ws) return false;
@@ -288,10 +341,22 @@ function applyFilters() {
         return false;
       }
     }
+    if (ownerFlt) {
+      if (ownerFlt === '__UNASSIGNED__') {
+        if (r.ownerName) return false;
+      } else if (ownerFlt === '__MINE__') {
+        var rawOwner = String(r.owner || '').toLowerCase();
+        var matchEmail = myEmail && rawOwner.indexOf(myEmail) !== -1;
+        var matchName = myName && (r.ownerName === myName || rawOwner === myName.toLowerCase());
+        if (!matchEmail && !matchName) return false;
+      } else if (r.ownerName !== ownerFlt) {
+        return false;
+      }
+    }
     if (df && r.date && r.date < df) return false;
     if (dt && r.date && r.date > dt) return false;
     if (kw) {
-      var hay = [r.alarmId, r.machineNo, r.sku, r.productName, r.follower, r.rcaCategory].join(' ').toLowerCase();
+      var hay = [r.alarmId, r.machineNo, r.sku, r.productName, r.follower, r.ownerName, r.rcaCategory].join(' ').toLowerCase();
       if (hay.indexOf(kw) === -1) return false;
     }
     return true;
@@ -329,6 +394,12 @@ function renderTable() {
       ? '<span class="badge bg-light text-dark border">' + escHtml(r.qaDisposition) + '</span>'
       : '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning">QA未处置</span>';
 
+    var ownerCell = r.ownerName
+      ? '<span class="fw-semibold">' + escHtml(r.ownerName) + '</span>'
+      : (r.status !== '已关闭'
+          ? '<span class="badge bg-secondary-subtle text-secondary border">未分配</span>'
+          : '<span class="text-muted">-</span>');
+
     var prod = [r.sku, r.productName].filter(Boolean).join(' / ') || '-';
     var cycleCmp = (r.standardVal || '-') + 's / ' + (r.minActual !== null ? '<span class="text-danger fw-bold">' + r.minActual + 's</span>' : '-');
     var btnLabel = (r.status === '待审核' && cllState.permissions.isReviewer) ? '审核' : (r.status === '待处理' ? '处理 / 填RCA' : '查看');
@@ -341,6 +412,7 @@ function renderTable() {
       escHtml(prod),
       cycleCmp,
       qaDisp,
+      ownerCell,
       r.rr ? escHtml(r.rr) : '<span class="text-muted">-</span>',
       r.rcaCategory ? escHtml(r.rcaCategory) : '<span class="text-muted">-</span>',
       statusBadge,
@@ -432,6 +504,21 @@ function openDetailModal(alarmId) {
   $('#detStatusBadge').html('<span class="badge ' + statusColor + '">' + escHtml(rec.status) + '</span>');
 
   var canEdit = (rec.status === '待处理');
+  var canAssign = (rec.status !== '已关闭');
+
+  var $owner = $('#frmOwner');
+  if (rec.owner && $owner.find('option').filter(function () { return $(this).val() === rec.owner; }).length === 0) {
+    $owner.append(new Option(rec.owner, rec.owner, true, true));
+  }
+  $owner.val(rec.owner || '').trigger('change').prop('disabled', !canAssign);
+  $('#frmAssignNote').val('').prop('disabled', !canAssign);
+  $('#btnAssignOwner, #btnClaimSelf').toggle(canAssign);
+  $('#ownerAssignHint').text(
+    rec.owner
+      ? '当前责任人：' + rec.owner + (canAssign ? '（可改派并自动发邮件通知；点“填写 RCA”时将自动预填为分析人员）' : '')
+      : (canAssign ? '尚未分配责任人，可选择人员后点击“分配并通知”，或点击“认领”由本人跟进。' : '未记录责任人')
+  );
+
   $('#frmRR').val(rec.rr || '').prop('disabled', !canEdit);
 
   var $rca = $('#frmRcaCategory');
@@ -698,5 +785,61 @@ function toggleCapaDone() {
       Swal.fire({ icon: 'error', title: '更新异常', text: err.message || String(err) });
     })
     .updateCycleLowLimitCapaStatus(rec.alarmId, nextFlag, sessionStorage.getItem('Name') || '', '');
+}
+
+function claimSelfOwner() {
+  var p = cllState.permissions || {};
+  var myEmail = String(p.email || '').trim().toLowerCase();
+  var myName = String(p.name || sessionStorage.getItem('Name') || '').trim();
+  var matched = (cllState.assignableUsers || []).find(function (u) {
+    return (myEmail && String(u.email || '').toLowerCase() === myEmail) || (myName && u.name === myName);
+  });
+  var target = matched ? matched.display : (myEmail && myName ? myName + '【' + myEmail + '】' : (myName || myEmail));
+  if (!target) {
+    Swal.fire({ icon: 'warning', title: '未识别当前用户', text: '请在左侧下拉框中手动选择责任人。' });
+    return;
+  }
+  var $owner = $('#frmOwner');
+  if ($owner.find('option').filter(function () { return $(this).val() === target; }).length === 0) {
+    $owner.append(new Option(target, target, true, true));
+  }
+  $owner.val(target).trigger('change');
+  assignOwner(target);
+}
+
+function assignOwner(ownerDisplay) {
+  var rec = getCurrentRecord();
+  if (!rec) return;
+  if (!ownerDisplay) {
+    Swal.fire({ icon: 'warning', title: '请选择责任人', text: '请先选择要指派的人员后再点击分配。' });
+    return;
+  }
+  var note = String($('#frmAssignNote').val() || '').trim();
+  var userName = sessionStorage.getItem('Name') || (cllState.permissions && cllState.permissions.name) || '';
+
+  Swal.fire({ title: '正在分配责任人...', allowOutsideClick: false, showConfirmButton: false, didOpen: function () { Swal.showLoading(); } });
+  google.script.run
+    .withSuccessHandler(function (resStr) {
+      Swal.close();
+      var res = JSON.parse(resStr || '{}');
+      if (res.success) {
+        cllState.pendingOpenAlarmId = rec.alarmId;
+        Swal.fire({
+          icon: 'success',
+          title: '已分配责任人：' + (res.ownerName || res.owner),
+          text: res.emailed ? '已发送邮件通知对方跟进处理。' : '已保存责任人（未匹配到对方邮箱，未发送邮件）。',
+          timer: 1800,
+          showConfirmButton: false
+        });
+        loadAllData();
+      } else {
+        Swal.fire({ icon: 'error', title: '分配失败', text: res.message || '未知错误' });
+      }
+    })
+    .withFailureHandler(function (err) {
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '分配异常', text: err.message || String(err) });
+    })
+    .assignCycleLowLimitOwner(rec.alarmId, ownerDisplay, note, userName, '');
 }
 </script>

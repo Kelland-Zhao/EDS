@@ -248,6 +248,16 @@ function appendCycleLowLimitAuditLog_(existingJson, entry) {
   return JSON.stringify(list);
 }
 
+function validateCycleLowLimitAssignment_(alarmId, ownerDisplay, currentStatus) {
+  var errors = [];
+  if (!String(alarmId || '').trim()) errors.push('缺少报警编号 (AlarmID)');
+  if (!String(ownerDisplay || '').trim()) errors.push('请选择要分配的责任人');
+  if (String(currentStatus || '').trim() === '已关闭') {
+    errors.push('该报警已关闭，不可再分配或改派责任人');
+  }
+  return { valid: errors.length === 0, errors: errors };
+}
+
 function buildCycleLowLimitPreFill_(qaRow, existingCloseloopRow) {
   var qa = qaRow || {};
   var cl = existingCloseloopRow || {};
@@ -310,6 +320,7 @@ function buildCycleLowLimitPreFill_(qaRow, existingCloseloopRow) {
     '班组现场初步原因：' + (qa.onSiteCause || '未填') + '；现场措施：' + (qa.onSiteAction || '未填')
   ];
 
+  var assignedOwner = String(cl.Owner || '').trim();
   return {
     mode: 'new',
     formData: {
@@ -317,10 +328,11 @@ function buildCycleLowLimitPreFill_(qaRow, existingCloseloopRow) {
       aem_no: machineNo,
       present_status: qa.isStopped === '是' ? '已停机' : '运行中',
       time_used: '0',
+      analyst: assignedOwner || '',
       what: prodLabel,
       when: [alarmDate, shift ? shift + '班' : '', alarmTime].filter(Boolean).join(' '),
       where: [workshop, machineNo].filter(Boolean).join(' / '),
-      pdesc_who: qa.follower || '',
+      pdesc_who: qa.follower || assignedOwner || '',
       trouble_desc: troubleLines.join('\n')
     },
     rr: cl.RR || 'Equipment',
@@ -429,6 +441,41 @@ function resolveCycleLowLimitActor_(userName, userEmail, config) {
   resolved.isReviewer = isCycleLowLimitReviewer_(resolved.email, (config && config.reviewerEmails) || [], resolved.isAdmin);
   if (resolved.isReviewer) resolved.canSubmit = true;
   return resolved;
+}
+
+function getCycleLowLimitAssignableUsers_() {
+  var list = [];
+  var seen = Object.create(null);
+  var allList = [];
+  var allSeen = Object.create(null);
+  try {
+    var ws = SpreadsheetApp.openById(USER_PERMISSION_SS_ID).getSheetByName(USER_PERMISSION_SHEET_NAME);
+    if (!ws) return list;
+    var values = ws.getDataRange().getValues();
+    for (var i = 2; i < values.length; i++) {
+      var name = String(values[i][1] || '').trim();
+      var email = String(values[i][9] || '').trim();
+      var proc = String(values[i][14] || '').trim().toUpperCase();
+      if (!name) continue;
+      var display = email ? (name + '【' + email + '】') : name;
+      var item = { name: name, email: email, display: display, process: proc };
+      if (!allSeen[display]) {
+        allSeen[display] = true;
+        allList.push(item);
+      }
+      if ((proc === 'IM' || proc === 'INJ') && !seen[display]) {
+        seen[display] = true;
+        list.push(item);
+      }
+    }
+  } catch (e) {
+    console.warn('getCycleLowLimitAssignableUsers_ error:', e);
+  }
+  var out = list.length > 0 ? list : allList;
+  out.sort(function (a, b) {
+    return a.name.localeCompare(b.name, 'zh-CN');
+  });
+  return out;
 }
 
 function findCycleLowLimitEmailByName_(nameOrDisplay) {
@@ -697,6 +744,8 @@ function getCycleLowLimitInitData(userName, userEmail) {
         simpleNote: cl.SimpleNote || '',
         actionSummary: cl.ActionSummary || '',
         owner: cl.Owner || '',
+        ownerDisplay: cl.Owner || '',
+        ownerName: stripCycleDisplayEmail_(cl.Owner || ''),
         planDueDate: planDueDate,
         capaDoneFlag: capaDoneFlag,
         hasTemplate: hasTemplate,
@@ -729,6 +778,7 @@ function getCycleLowLimitInitData(userName, userEmail) {
       records: records,
       config: config,
       permissions: actor,
+      assignableUsers: getCycleLowLimitAssignableUsers_(),
       webPage: getReleaseWebPage()
     });
   } catch (e) {
@@ -818,7 +868,7 @@ function submitCycleLowLimitSimple(payloadStr) {
       Status: '待审核',
       SimpleNote: String(payload.simpleNote || '').trim(),
       ActionSummary: '',
-      Owner: actor.name || actor.email,
+      Owner: existing.Owner || actorLabel,
       PlanDueDate: '',
       CapaDoneFlag: '是',
       TemplateJSON: '',
@@ -969,7 +1019,7 @@ function submitCycleLowLimitRCA(dataStr) {
       Status: '待审核',
       SimpleNote: '',
       ActionSummary: capaInfo.actionSummary,
-      Owner: capaInfo.owner || actor.name,
+      Owner: existing.Owner || capaInfo.owner || actorLabel,
       PlanDueDate: capaInfo.planDueDate,
       CapaDoneFlag: '否',
       TemplateJSON: JSON.stringify(dataForSheet),
@@ -1138,6 +1188,108 @@ function updateCycleLowLimitCapaStatus(alarmId, capaDone, userName, userEmail) {
 
     upsertCycleLowLimitRow_(ws, clInfo.hMap, existing, updatedRow);
     return JSON.stringify({ success: true, alarmId: id, capaDoneFlag: flag });
+  } catch (e) {
+    return JSON.stringify({ success: false, message: e.message || String(e) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function assignCycleLowLimitOwner(alarmId, ownerDisplay, assignNote, userName, userEmail) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var id = String(alarmId || '').trim();
+    var targetOwner = String(ownerDisplay || '').trim();
+    var note = String(assignNote || '').trim();
+
+    var ss = SpreadsheetApp.openById(CYCLE_LOWLIMIT_SS_ID);
+    var config = getCycleLowLimitConfig_(ss);
+    var actor = resolveCycleLowLimitActor_(userName, userEmail, config);
+    if (!actor.canSubmit) {
+      return JSON.stringify({ success: false, message: '未识别当前操作人身份，无法分配责任人' });
+    }
+
+    var qaRows = readCycleLowLimitQARows_(ss);
+    var qaRow = qaRows.find(function (r) { return r.alarmId === id; });
+    if (!qaRow) return JSON.stringify({ success: false, message: '未找到报警记录: ' + id });
+
+    var ws = ensureCycleLowLimitCloseloopSheet_(ss);
+    var clInfo = readCycleLowLimitCloseloopMap_(ss);
+    var existing = clInfo.map[id] || {};
+    var curStatus = existing.Status || '待处理';
+
+    var validation = validateCycleLowLimitAssignment_(id, targetOwner, curStatus);
+    if (!validation.valid) {
+      return JSON.stringify({ success: false, message: validation.errors.join('；') });
+    }
+
+    var tz = Session.getScriptTimeZone() || 'Asia/Shanghai';
+    var nowTs = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss');
+    var actorLabel = actor.email ? (actor.name ? actor.name + '【' + actor.email + '】' : actor.email) : actor.name;
+    var prevOwner = String(existing.Owner || '').trim();
+    var actionLabel = prevOwner ? '改派责任人' : '分配责任人';
+
+    var updatedRow = {
+      AlarmID: id,
+      RR: existing.RR || '',
+      RCALink: existing.RCALink || '',
+      RCACategory: existing.RCACategory || '',
+      Status: curStatus,
+      SimpleNote: existing.SimpleNote || '',
+      ActionSummary: existing.ActionSummary || '',
+      Owner: targetOwner,
+      PlanDueDate: existing.PlanDueDate || '',
+      CapaDoneFlag: existing.CapaDoneFlag || '否',
+      TemplateJSON: existing.TemplateJSON || '',
+      PdfFileId: existing.PdfFileId || '',
+      PdfVersion: existing.PdfVersion || '',
+      SubmittedBy: existing.SubmittedBy || '',
+      SubmittedAt: existing.SubmittedAt || '',
+      ReviewedBy: existing.ReviewedBy || '',
+      ReviewedAt: existing.ReviewedAt || '',
+      RejectReason: existing.RejectReason || '',
+      AuditLogJSON: appendCycleLowLimitAuditLog_(existing.AuditLogJSON, {
+        ts: nowTs,
+        actor: actorLabel,
+        action: actionLabel,
+        statusFrom: curStatus,
+        statusTo: curStatus,
+        note: (prevOwner ? '由 ' + prevOwner + ' 改派给 ' : '指派给 ') + targetOwner + (note ? '；说明：' + note : '')
+      }),
+      UpdatedAt: nowTs
+    };
+
+    upsertCycleLowLimitRow_(ws, clInfo.hMap, existing, updatedRow);
+
+    var emailed = false;
+    var assigneeEmail = findCycleLowLimitEmailByName_(targetOwner);
+    if (assigneeEmail) {
+      var minActualText = qaRow.minActual !== null ? qaRow.minActual + 's' : '-';
+      var deepLink = getReleaseWebPage() + '?v=CycleLowLimitCloseloop&alarmId=' + encodeURIComponent(id);
+      var emailHtml =
+        '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">' +
+        '<p>您好，有一条注塑周期低下限报警已指派由您跟进闭环：</p>' +
+        '<ul>' +
+        '<li><b>报警编号</b>：' + id + '</li>' +
+        '<li><b>车间 / 机台</b>：' + qaRow.workshop + ' / ' + qaRow.machineNo + '（' + qaRow.date + ' ' + qaRow.shift + '班）</li>' +
+        '<li><b>SKU / 产品</b>：' + ([qaRow.sku, qaRow.productName].filter(Boolean).join(' / ') || '-') + '</li>' +
+        '<li><b>标准周期 vs 最低实测</b>：' + (qaRow.standardVal || '-') + 's / ' + minActualText + '</li>' +
+        '<li><b>指派人</b>：' + actorLabel + '</li>' +
+        (note ? '<li><b>指派说明</b>：' + note + '</li>' : '') +
+        '</ul>' +
+        '<p><a href="' + deepLink + '" style="display:inline-block;padding:8px 16px;background:#E60012;color:#fff;text-decoration:none;border-radius:4px;">点击进入 EDS 处理闭环</a></p>' +
+        '</div>';
+      emailed = sendCycleLowLimitEmail_([assigneeEmail], '【周期低下限闭环-待处理指派】' + id + ' ' + qaRow.machineNo, emailHtml);
+    }
+
+    return JSON.stringify({
+      success: true,
+      alarmId: id,
+      owner: targetOwner,
+      ownerName: stripCycleDisplayEmail_(targetOwner),
+      emailed: emailed
+    });
   } catch (e) {
     return JSON.stringify({ success: false, message: e.message || String(e) });
   } finally {

@@ -167,6 +167,14 @@
         </select>
       </div>
       <div class="filter-item">
+        <label>责任人 / Owner</label>
+        <select class="form-select form-select-sm" id="fltOwner">
+          <option value="">全部</option>
+          <option value="__MINE__">只看指派给我</option>
+          <option value="__UNASSIGNED__">未分配</option>
+        </select>
+      </div>
+      <div class="filter-item">
         <label>开始日期</label>
         <input type="date" class="form-control form-control-sm" id="fltDateFrom">
       </div>
@@ -194,6 +202,7 @@
             <th>SKU / 产品</th>
             <th>标准 vs 最低</th>
             <th>QA 处置</th>
+            <th>责任人</th>
             <th>R&amp;R</th>
             <th>RCA 分类</th>
             <th>闭环状态</th>
@@ -250,6 +259,28 @@
             <div class="section-box-title">
               <span>3. 设备 / 工程侧闭环处理</span>
               <span id="detStatusBadge"></span>
+            </div>
+            <!-- 责任人分配 / 认领 -->
+            <div id="ownerAssignBox" class="p-2 mb-3 border rounded bg-light">
+              <div class="row g-2 align-items-end">
+                <div class="col-md-4">
+                  <label class="form-label fw-bold mb-1">责任人 / Owner</label>
+                  <select class="form-select form-select-sm" id="frmOwner"></select>
+                </div>
+                <div class="col-md-5">
+                  <label class="form-label fw-bold mb-1">指派说明（选填）</label>
+                  <input type="text" class="form-control form-control-sm" id="frmAssignNote" placeholder="可填跟进要求或重点，将随邮件通知责任人...">
+                </div>
+                <div class="col-md-3 d-flex gap-1">
+                  <button type="button" class="btn btn-sm btn-outline-primary flex-fill" id="btnAssignOwner">
+                    <i class="bi bi-person-check"></i> 分配并通知
+                  </button>
+                  <button type="button" class="btn btn-sm btn-outline-secondary" id="btnClaimSelf" title="指派给自己">
+                    认领
+                  </button>
+                </div>
+              </div>
+              <div id="ownerAssignHint" class="text-muted small mt-1"></div>
             </div>
             <div class="row g-2 align-items-end">
               <div class="col-md-4">
