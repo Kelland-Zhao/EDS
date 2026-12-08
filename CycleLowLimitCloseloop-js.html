@@ -35,24 +35,42 @@ function sanitizeUrl(raw) {
   return u;
 }
 
+function getEdsActorName() {
+  var ctxName = window.__CLL_PAGE_CTX && window.__CLL_PAGE_CTX.name;
+  return String(ctxName || sessionStorage.getItem('Name') || '').trim();
+}
+
 $(document).ready(function () {
   var ctx = window.__CLL_PAGE_CTX || {};
-  if (ctx.webPage && !sessionStorage.getItem('siWebPage')) {
+  if (ctx.webPage) {
     sessionStorage.setItem('siWebPage', ctx.webPage);
   }
-  if (ctx.name && !sessionStorage.getItem('Name')) {
+  if (ctx.name) {
     sessionStorage.setItem('Name', ctx.name);
   }
-  if (ctx.id && !sessionStorage.getItem('ID')) {
+  if (ctx.id) {
     sessionStorage.setItem('ID', ctx.id);
   }
 
-  var displayName = sessionStorage.getItem('Name') || ctx.name || '';
+  var displayName = getEdsActorName();
   $('#name').text(displayName || '用户');
 
   if (typeof google !== 'undefined' && google.script && google.script.url) {
     google.script.url.getLocation(function (loc) {
       var p = (loc && loc.parameter) || {};
+      var urlName = String(p.Name || p.intoWebName || '').trim();
+      var urlId = String(p.ID || p.intoWebID || '').trim();
+      if (urlName) {
+        window.__CLL_PAGE_CTX = window.__CLL_PAGE_CTX || {};
+        window.__CLL_PAGE_CTX.name = urlName;
+        sessionStorage.setItem('Name', urlName);
+        $('#name').text(urlName);
+      }
+      if (urlId) {
+        window.__CLL_PAGE_CTX = window.__CLL_PAGE_CTX || {};
+        window.__CLL_PAGE_CTX.id = urlId;
+        sessionStorage.setItem('ID', urlId);
+      }
       if (p.alarmId) cllState.pendingOpenAlarmId = String(p.alarmId).trim();
       loadAllData();
     });
@@ -143,7 +161,8 @@ $(document).ready(function () {
     var base = cllState.webPage || sessionStorage.getItem('siWebPage') || '';
     var targetUrl = base + '?v=FailureReport_Template&source=CycleLowLimit'
       + '&alarmId=' + encodeURIComponent(rec.alarmId)
-      + '&rcaCategory=' + encodeURIComponent(rcaCat);
+      + '&rcaCategory=' + encodeURIComponent(rcaCat)
+      + '&edsName=' + encodeURIComponent(getEdsActorName());
     window.open(targetUrl, '_blank');
   });
 
@@ -166,7 +185,7 @@ function loadAllData() {
     didOpen: function () { Swal.showLoading(); }
   });
 
-  var userName = sessionStorage.getItem('Name') || (window.__CLL_PAGE_CTX && window.__CLL_PAGE_CTX.name) || '';
+  var userName = getEdsActorName();
   var userEmail = '';
 
   google.script.run
@@ -701,7 +720,7 @@ function submitSimpleClosure() {
       rcaCategory: rcaCategory,
       simpleNote: simpleNote,
       rcaLink: rcaLink,
-      userName: sessionStorage.getItem('Name') || ''
+      userName: getEdsActorName()
     };
     google.script.run
       .withSuccessHandler(function (resStr) {
@@ -742,7 +761,7 @@ function submitReview(decision) {
   }).then(function (ans) {
     if (!ans.isConfirmed) return;
     Swal.fire({ title: '处理中...', allowOutsideClick: false, showConfirmButton: false, didOpen: function () { Swal.showLoading(); } });
-    var userName = sessionStorage.getItem('Name') || '';
+    var userName = getEdsActorName();
     google.script.run
       .withSuccessHandler(function (resStr) {
         Swal.close();
@@ -784,13 +803,13 @@ function toggleCapaDone() {
       Swal.close();
       Swal.fire({ icon: 'error', title: '更新异常', text: err.message || String(err) });
     })
-    .updateCycleLowLimitCapaStatus(rec.alarmId, nextFlag, sessionStorage.getItem('Name') || '', '');
+    .updateCycleLowLimitCapaStatus(rec.alarmId, nextFlag, getEdsActorName(), '');
 }
 
 function claimSelfOwner() {
   var p = cllState.permissions || {};
   var myEmail = String(p.email || '').trim().toLowerCase();
-  var myName = String(p.name || sessionStorage.getItem('Name') || '').trim();
+  var myName = String(p.name || getEdsActorName()).trim();
   var matched = (cllState.assignableUsers || []).find(function (u) {
     return (myEmail && String(u.email || '').toLowerCase() === myEmail) || (myName && u.name === myName);
   });
@@ -815,7 +834,7 @@ function assignOwner(ownerDisplay) {
     return;
   }
   var note = String($('#frmAssignNote').val() || '').trim();
-  var userName = sessionStorage.getItem('Name') || (cllState.permissions && cllState.permissions.name) || '';
+  var userName = getEdsActorName() || (cllState.permissions && cllState.permissions.name) || '';
 
   Swal.fire({ title: '正在分配责任人...', allowOutsideClick: false, showConfirmButton: false, didOpen: function () { Swal.showLoading(); } });
   google.script.run

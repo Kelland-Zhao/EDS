@@ -746,6 +746,10 @@ $(document).ready(function () {
         window._cycleLowLimitMode = isCycleLowLimit;
         window._cycleLowLimitAlarmId = p.alarmId || '';
         window._cycleLowLimitRcaCategory = p.rcaCategory ? decodeURIComponent(p.rcaCategory) : '';
+        window._cycleLowLimitEdsName = p.edsName ? decodeURIComponent(p.edsName) : (sessionStorage.getItem('Name') || '');
+        if (isCycleLowLimit && window._cycleLowLimitEdsName) {
+          sessionStorage.setItem('Name', window._cycleLowLimitEdsName);
+        }
 
         if (isCycleLowLimit) {
           draftKey = 'cll_draft_' + p.alarmId;
@@ -1093,7 +1097,7 @@ $(document).ready(function () {
         data.alarmId = window._cycleLowLimitAlarmId;
         data.rr = 'Equipment';
         data.rcaCategory = window._cycleLowLimitRcaCategory || '设备故障';
-        data._submittedByName = sessionStorage.getItem('Name') || '';
+        data._submittedByName = window._cycleLowLimitEdsName || sessionStorage.getItem('Name') || '';
         data._submittedByEmail = '';
         google.script.run
           .withSuccessHandler(function(r) {
@@ -1101,8 +1105,9 @@ $(document).ready(function () {
             const result = JSON.parse(r || '{}');
             if (result.success) {
               localStorage.removeItem(draftKey);
+              const edsNameParam = window._cycleLowLimitEdsName ? '&Name=' + encodeURIComponent(window._cycleLowLimitEdsName) : '';
               const backUrl = (result.webPage || sessionStorage.getItem('siWebPage') || '')
-                + '?v=CycleLowLimitCloseloop&alarmId=' + encodeURIComponent(window._cycleLowLimitAlarmId);
+                + '?v=CycleLowLimitCloseloop&alarmId=' + encodeURIComponent(window._cycleLowLimitAlarmId) + edsNameParam;
               Swal.fire({
                 title: '提交审核成功 / Submitted',
                 html: 'RCA 报告已生成 PDF 并提交审核<br>PDF generated and submitted for review.<br><br>' +

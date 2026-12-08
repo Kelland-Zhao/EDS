@@ -390,18 +390,21 @@ function getCycleLowLimitConfig_(ss) {
 }
 
 function resolveCycleLowLimitActor_(userName, userEmail, config) {
-  var activeEmail = '';
-  try {
-    activeEmail = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
-  } catch (e) {
-    activeEmail = '';
-  }
   var reqEmail = String(userEmail || '').trim().toLowerCase();
   var reqName = String(userName || '').trim();
+  var hasExplicitIdentity = Boolean(reqName || reqEmail);
+  var activeEmail = '';
+  if (!hasExplicitIdentity) {
+    try {
+      activeEmail = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+    } catch (e) {
+      activeEmail = '';
+    }
+  }
 
   var resolved = {
     name: reqName,
-    email: activeEmail || reqEmail,
+    email: hasExplicitIdentity ? reqEmail : activeEmail,
     process: '',
     isAdmin: false,
     isReviewer: false,
@@ -417,10 +420,9 @@ function resolveCycleLowLimitActor_(userName, userEmail, config) {
         var rowEmail = String(values[i][9] || '').trim().toLowerCase();
         var rowProcess = String(values[i][14] || '').trim().toUpperCase();
         var adminVal = String(values[i][INJ_SDM_ADMIN_COL] || '').trim();
-        var matched =
-          (activeEmail && rowEmail === activeEmail) ||
-          (reqEmail && rowEmail === reqEmail) ||
-          (!activeEmail && reqName && rowName === reqName);
+        var matched = hasExplicitIdentity
+          ? ((reqEmail && rowEmail === reqEmail) || (reqName && rowName === reqName))
+          : (activeEmail && rowEmail === activeEmail);
         if (matched) {
           resolved.name = rowName || resolved.name;
           resolved.email = rowEmail || resolved.email;

@@ -401,3 +401,33 @@ test('责任人分配流程：更新Owner列、发通知邮件、模板自动预
   assert.equal(tplRes.success, true);
   assert.equal(tplRes.formData.analyst, '丁志伟【ding@colpal.com】');
 });
+
+test('身份识别优先级：EDS 传季勇时不被浏览器 Google 账号(赵阳)覆盖，无EDS身份时回退Google账号', () => {
+  const userRows = [
+    ['CAT'],
+    ['H'],
+    ['','赵阳','','','','','','','','kelland_zhao@colpal.com','','','','','INJ'],
+    ['','季勇','','','','','','','','yong_ji@colpal.com','','','','','INJ']
+  ];
+  const ssMap = {
+    'PERM_SS': {
+      getSheetByName: (n) => n === 'userID' ? {
+        getDataRange: () => ({ getValues: () => userRows })
+      } : null
+    }
+  };
+  const sb = createSandbox({ activeEmail: 'kelland_zhao@colpal.com', ssMap });
+  const cfg = { reviewerEmails: ['kelland_zhao@colpal.com'] };
+
+  // 1. 浏览器登着 kelland_zhao@colpal.com，但 EDS 传了 季勇 => 必须解析为 季勇（非审核人）
+  const edsActor = sb.resolveCycleLowLimitActor_('季勇', '', cfg);
+  assert.equal(edsActor.name, '季勇');
+  assert.equal(edsActor.email, 'yong_ji@colpal.com');
+  assert.equal(edsActor.isReviewer, false);
+
+  // 2. 邮件直达未携带 EDS 身份 => 回退使用 Google 账号 kelland_zhao@colpal.com（审核人）
+  const fallbackActor = sb.resolveCycleLowLimitActor_('', '', cfg);
+  assert.equal(fallbackActor.name, '赵阳');
+  assert.equal(fallbackActor.email, 'kelland_zhao@colpal.com');
+  assert.equal(fallbackActor.isReviewer, true);
+});
