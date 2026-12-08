@@ -335,7 +335,7 @@ function buildCycleLowLimitPreFill_(qaRow, existingCloseloopRow) {
 function getCycleLowLimitConfig_(ss) {
   var defaults = {
     reviewerEmails: ['kelland_zhao@colpal.com'],
-    rrOptions: ['Equipment', '非最新标准', 'Production', 'IoT系统', '其他'],
+    rrOptions: ['Equipment', '非最新标准'],
     rcaCategories: [
       '机器调试', '转规格调试报警', '单双机/单双色生产模式', '物料切换',
       '电脑重启程序未生效', '未及时做首件', 'Full opera系统问题',

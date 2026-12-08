@@ -209,7 +209,7 @@ function updateActorBadge() {
 }
 
 function populateFilterOptions() {
-  var rrOpts = (cllState.config && cllState.config.rrOptions) || ['Equipment', '非最新标准', 'Production', 'IoT系统', '其他'];
+  var rrOpts = (cllState.config && cllState.config.rrOptions) || ['Equipment', '非最新标准'];
   var fltVal = $('#fltRR').val();
   var fltHtml = '<option value="">全部</option><option value="__EMPTY__">未填写</option>';
   rrOpts.forEach(function (opt) {
@@ -222,6 +222,9 @@ function populateFilterOptions() {
     frmHtml += '<option value="' + escHtml(opt) + '">' + escHtml(opt) + '</option>';
   });
   $('#frmRR').html(frmHtml);
+
+  var nonEq = rrOpts.filter(function (opt) { return opt !== 'Equipment'; });
+  $('#hintNonEquipmentRRs').text(nonEq.length ? nonEq.join(' / ') : '其他非设备类型');
 
   var rcaList = (cllState.config && cllState.config.rcaCategories) || [];
   var rcaHtml = '<option value=""></option>';
