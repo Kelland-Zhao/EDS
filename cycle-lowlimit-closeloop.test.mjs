@@ -277,6 +277,7 @@ test('端到端流程：Equipment 提交生成PDF不写Failure_Database、越权
 
   assert.equal(submitRes1.success, true);
   assert.equal(submitRes1.status, '待审核');
+  assert.ok(submitRes1.fileName.startsWith('[周期低下限]_'), 'PDF 文件名需带专属 Tag');
   assert.equal(sbEng._openedIds.includes('1YAPdZKVEOHgCGIJRQwWTQBmwaWIS4yd1SQKJJfRCtAU'), false, '严禁写入 Failure_Database');
   // 确认单元格内不含 base64 photo
   assert.equal(JSON.parse(clRows[1][10]).photo, undefined);

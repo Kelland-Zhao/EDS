@@ -921,7 +921,7 @@ function submitCycleLowLimitRCA(dataStr) {
     if (data.photo) {
       try {
         var photoBase64 = data.photo.indexOf(',') !== -1 ? data.photo.split(',')[1] : data.photo;
-        var photoBlob = Utilities.newBlob(Utilities.base64Decode(photoBase64), 'image/jpeg', alarmId + '_photo.jpg');
+        var photoBlob = Utilities.newBlob(Utilities.base64Decode(photoBase64), 'image/jpeg', '[周期低下限]_' + alarmId + '_photo.jpg');
         var photoFile = folder.createFile(photoBlob);
         dataForSheet._photoFileId = photoFile.getId();
         if (oldPhotoId) {
@@ -939,9 +939,13 @@ function submitCycleLowLimitRCA(dataStr) {
     var prevVer = Number(existing.PdfVersion || 0);
     var newVer = prevVer > 0 ? prevVer + 1 : 1;
     var verSuffix = newVer > 1 ? '_v' + newVer : '';
-    var fileName = alarmId + '_' + (qaRow.workshop || 'INJ') + '_' + (qaRow.machineNo || data.aem_no || '') + verSuffix + '.pdf';
+    var fileName = '[周期低下限]_' + alarmId + '_' + (qaRow.workshop || 'INJ') + '_' + (qaRow.machineNo || data.aem_no || '') + verSuffix + '.pdf';
 
-    var pdfBlob = generateFailureReportPDF_(data);
+    var pdfPayload = Object.assign({}, data, {
+      _reportTagCn: '【周期低下限】',
+      _reportTagEn: '[Cycle Low-Limit]'
+    });
+    var pdfBlob = generateFailureReportPDF_(pdfPayload);
     pdfBlob.setName(fileName);
     var pdfFile = folder.createFile(pdfBlob);
     var fileUrl = pdfFile.getUrl();

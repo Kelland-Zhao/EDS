@@ -1466,9 +1466,12 @@ function buildReportHtml_(data) {
     : '<div style="width:160px;height:120px;border:1px dashed #aaa;text-align:center;padding-top:48px;color:#bbb;font-size:9pt;box-sizing:border-box;">[ 图片 / Photo ]</div>';
   const photoBox = '<div style="' + fl + '">故障设备图片 Equipment Photo</div>' + photoContent;
 
+  const titleTagEn = data._reportTagEn ? ' ' + e(data._reportTagEn) : '';
+  const titleTagCn = data._reportTagCn ? ' ' + e(data._reportTagCn) : '';
+
   return '<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body style="font-family:Arial,sans-serif;margin:24px;color:#222">' +
-    '<div style="text-align:center;font-size:16pt;font-weight:bold;margin-bottom:2px">Breakdown Analysis</div>' +
-    '<div style="text-align:center;font-size:11pt;margin-bottom:2px">设备故障分析</div>' +
+    '<div style="text-align:center;font-size:16pt;font-weight:bold;margin-bottom:2px">Breakdown Analysis' + titleTagEn + '</div>' +
+    '<div style="text-align:center;font-size:11pt;margin-bottom:2px">设备故障分析' + titleTagCn + '</div>' +
     '<div style="text-align:right;font-size:9pt;color:#666;margin-bottom:10px">EQU-R-MAC-042-00</div>' +
 
     '<div style="' + sec + '">基本信息 / Basic Information</div>' +
