@@ -1,0 +1,397 @@
+<script>
+const swalTitle = (cn, en) => `${cn}<span style="display:block;font-size:0.65em;color:#888;font-weight:400;line-height:1.3;margin-top:4px;">${en}</span>`;
+const swalHtml = (cn, en) => `<div>${cn}<div style="font-size:0.85em;color:#888;margin-top:6px;line-height:1.4;">${en}</div></div>`;
+
+var updtBackfillState = {
+  user: null,
+  targetDate: '',
+  availableDates: [],
+  rows: [],
+  currentRow: null,
+  workshopInitialized: false,
+  submitting: false
+};
+
+function escUpdtHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getUpdtEdsActorName() {
+  var ctxName = window.__UPDT_PAGE_CTX && window.__UPDT_PAGE_CTX.name;
+  return String(ctxName || sessionStorage.getItem('Name') || '').trim();
+}
+
+function showUpdtLoading(titleCn, titleEn) {
+  Swal.fire({
+    title: swalTitle(titleCn || '加载中...', titleEn || 'Loading...'),
+    allowOutsideClick: false,
+    showConfirmButton: false,
+    didOpen: function () { Swal.showLoading(); }
+  });
+}
+
+function loadUpdtBackfillData(requestedDate) {
+  var actorName = getUpdtEdsActorName();
+  showUpdtLoading('正在读取 UPDT Top5 数据...', 'Loading UPDT Top5 data...');
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      Swal.close();
+      var res;
+      try {
+        res = JSON.parse(raw || '{}');
+      } catch (e) {
+        Swal.fire({ icon: 'error', title: '解析失败', text: '服务端返回格式异常' });
+        return;
+      }
+
+      if (!res.ok) {
+        $('#mainContentPanel').addClass('d-none');
+        $('#accessDeniedPanel').removeClass('d-none');
+        $('#accessDeniedMsg').text(res.error || '当前账号无权访问 UPDT Top5 交班补录');
+        return;
+      }
+
+      $('#accessDeniedPanel').addClass('d-none');
+      $('#mainContentPanel').removeClass('d-none');
+
+      updtBackfillState.user = res.user || {};
+      updtBackfillState.targetDate = res.targetDate || '';
+      updtBackfillState.availableDates = Array.isArray(res.availableDates) ? res.availableDates : [];
+      updtBackfillState.rows = Array.isArray(res.rows) ? res.rows : [];
+
+      if (updtBackfillState.user.displayName) {
+        $('#name').text(updtBackfillState.user.displayName);
+      }
+      var wsDefault = updtBackfillState.user.defaultWorkshop || 'ALL';
+      $('#workshopBadge').text('默认车间: ' + (wsDefault === 'ALL' ? '全部' : wsDefault));
+
+      if (!updtBackfillState.workshopInitialized) {
+        if (wsDefault === 'TB1' || wsDefault === 'TB2') {
+          $('#filterWorkshop').val(wsDefault);
+        } else {
+          $('#filterWorkshop').val('ALL');
+        }
+        updtBackfillState.workshopInitialized = true;
+      }
+
+      renderUpdtDateOptions();
+      renderUpdtTable();
+    })
+    .withFailureHandler(function (err) {
+      Swal.close();
+      Swal.fire({
+        icon: 'error',
+        title: '读取失败',
+        text: (err && err.message) ? err.message : String(err || '未知错误')
+      });
+    })
+    .getUpdtTop5BackfillData(actorName, requestedDate || '');
+}
+
+function renderUpdtDateOptions() {
+  var $sel = $('#filterDate');
+  $sel.empty();
+  var dates = updtBackfillState.availableDates;
+  if (!dates.length) {
+    $sel.append('<option value="">无可用日期</option>');
+    return;
+  }
+  dates.forEach(function (d) {
+    $sel.append(`<option value="${escUpdtHtml(d)}">${escUpdtHtml(d)}</option>`);
+  });
+  if (updtBackfillState.targetDate) {
+    $sel.val(updtBackfillState.targetDate);
+  }
+}
+
+function renderUpdtSummaryBadges(workshopFilteredRows) {
+  var total = workshopFilteredRows.length;
+  var leak = 0;
+  var backfilled = 0;
+  workshopFilteredRows.forEach(function (r) {
+    if (r.isLeak) leak += 1;
+    if (r.hasBackfill) backfilled += 1;
+  });
+  $('#statTotal').text(total);
+  $('#statLeak').text(leak);
+  $('#statBackfilled').text(backfilled);
+}
+
+function renderUpdtTable() {
+  var wsFilter = $('#filterWorkshop').val() || 'ALL';
+  var scopeFilter = $('#filterScope').val() || 'LEAK_ONLY';
+
+  var wsRows = updtBackfillState.rows.filter(function (r) {
+    return wsFilter === 'ALL' || r.workshop === wsFilter;
+  });
+  renderUpdtSummaryBadges(wsRows);
+
+  var visibleRows = wsRows.filter(function (r) {
+    return scopeFilter === 'ALL' || r.isLeak;
+  });
+
+  var $tbody = $('#top5TableBody');
+  $tbody.empty();
+
+  if (!visibleRows.length) {
+    var emptyMsg = scopeFilter === 'LEAK_ONLY'
+      ? '当前筛选条件下没有“漏报异常”机台，可切换为“全部 Top5”查看。'
+      : '当前日期下暂无 Top5 记录。';
+    $tbody.append(`<tr><td colspan="7" class="text-center text-muted py-4">${escUpdtHtml(emptyMsg)}</td></tr>`);
+    return;
+  }
+
+  visibleRows.forEach(function (row) {
+    var wsBadgeCls = row.workshop === 'TB1' ? 'badge-ws-tb1' : 'badge-ws-tb2';
+    var trCls = row.isLeak ? 'row-leak' : '';
+    var reconBadge = row.isLeak
+      ? '<span class="badge bg-danger mb-1">漏报异常</span><br>'
+      : (row.reconciliation.indexOf('多报') !== -1
+        ? '<span class="badge bg-warning text-dark mb-1">多报异常</span><br>'
+        : '<span class="badge bg-success mb-1">MDT相符</span><br>');
+    var backfillBadge = row.hasBackfill
+      ? '<span class="badge bg-success-subtle text-success border border-success-subtle ms-1">已含早班补录</span>'
+      : '';
+
+    var trHtml = `
+      <tr class="${trCls}">
+        <td><span class="badge-ws ${wsBadgeCls}">${escUpdtHtml(row.workshop)}</span></td>
+        <td>${escUpdtHtml(row.machineType)}</td>
+        <td>
+          <strong>${escUpdtHtml(row.machineNo)}</strong>
+          <div class="text-muted" style="font-size:11px;">第 ${row.rowNumber} 行</div>
+        </td>
+        <td>
+          <div><strong class="text-danger">UPDT: ${escUpdtHtml(row.updt)}</strong></div>
+          <div class="text-muted" style="font-size:11px;">${escUpdtHtml(row.mdtSummary)}</div>
+          ${backfillBadge}
+        </td>
+        <td class="handover-cell">${escUpdtHtml(row.handover || '无')}</td>
+        <td class="recon-cell">${reconBadge}<span>${escUpdtHtml(row.reconciliation)}</span></td>
+        <td class="text-center">
+          <button type="button" class="btn btn-sm btn-outline-danger btn-open-backfill" data-row="${row.rowNumber}">
+            <i class="bi bi-plus-circle"></i> 补录
+          </button>
+        </td>
+      </tr>`;
+    $tbody.append(trHtml);
+  });
+}
+
+function resetBackfillForm() {
+  $('#backfillForm')[0].reset();
+  $('input[name="bfShift"]').prop('checked', false);
+  $('input[name="bfStatus"]').prop('checked', false);
+  $('#bfCategory').val('');
+  $('#bfMinutes').val('');
+  $('#bfProblem').val('');
+  $('#bfProcess').val('');
+  $('#bfRepairer').val('');
+  $('#bfDirectCause').val('');
+  $('#bfSuggestion').val('');
+}
+
+function openBackfillModal(rowNumber) {
+  var target = null;
+  for (var i = 0; i < updtBackfillState.rows.length; i++) {
+    if (updtBackfillState.rows[i].rowNumber === rowNumber) {
+      target = updtBackfillState.rows[i];
+      break;
+    }
+  }
+  if (!target) return;
+
+  updtBackfillState.currentRow = target;
+  $('#mDate').text(target.date);
+  $('#mWorkshopType').text(target.workshop + ' / ' + (target.machineType || '-'));
+  $('#mMachineNo').text(target.machineNo);
+  $('#mMdtSummary').text(target.mdtSummary || '-');
+  $('#mExistingHandover').text(target.handover || '无');
+
+  resetBackfillForm();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('backfillModal')).show();
+}
+
+function collectAndValidateForm() {
+  var row = updtBackfillState.currentRow;
+  if (!row) {
+    Swal.fire({ icon: 'warning', title: '未选择机台', text: '请先选择需要补录的机台行' });
+    return null;
+  }
+
+  var shift = $('input[name="bfShift"]:checked').val() || '';
+  var status = $('input[name="bfStatus"]:checked').val() || '';
+  var category = String($('#bfCategory').val() || '').trim();
+  var minutesRaw = String($('#bfMinutes').val() || '').trim();
+  var minutes = Number(minutesRaw);
+  var problemDesc = String($('#bfProblem').val() || '').trim();
+  var processDesc = String($('#bfProcess').val() || '').trim();
+
+  if (!shift) {
+    Swal.fire({ icon: 'warning', title: '请选择漏报班次', text: '必须选择 A班 / B班 / C班' });
+    return null;
+  }
+  if (!status) {
+    Swal.fire({ icon: 'warning', title: '请选择处理状态', text: '处理状态无默认值，请明确选择“已解决”或“未解决”' });
+    return null;
+  }
+  if (!category) {
+    Swal.fire({ icon: 'warning', title: '请选择维修分类', text: '请选择设备维修 / 模具维修 / 自动化维修 / 工艺调整' });
+    return null;
+  }
+  if (!minutesRaw || isNaN(minutes) || minutes <= 0 || minutes > 1440) {
+    Swal.fire({ icon: 'warning', title: '维修时间无效', text: '请填写大于 0 且不超过 1440 的维修分钟数' });
+    return null;
+  }
+  if (!problemDesc) {
+    Swal.fire({ icon: 'warning', title: '请填写问题描述', text: '问题描述不能为空' });
+    return null;
+  }
+  if (!processDesc) {
+    Swal.fire({ icon: 'warning', title: '请填写处理过程', text: '处理过程不能为空' });
+    return null;
+  }
+
+  return {
+    rowNumber: row.rowNumber,
+    date: row.date,
+    workshop: row.workshop,
+    machineType: row.machineType,
+    machineNo: row.machineNo,
+    shift: shift,
+    category: category,
+    status: status,
+    minutes: minutes,
+    problemDesc: problemDesc,
+    processDesc: processDesc,
+    repairer: String($('#bfRepairer').val() || '').trim(),
+    directCause: String($('#bfDirectCause').val() || '').trim(),
+    suggestion: String($('#bfSuggestion').val() || '').trim()
+  };
+}
+
+function submitBackfill(keepOpenForSameMachine) {
+  if (updtBackfillState.submitting) return;
+  var payload = collectAndValidateForm();
+  if (!payload) return;
+
+  updtBackfillState.submitting = true;
+  $('#btnSubmitBackfill, #btnSubmitAndNext').prop('disabled', true);
+  showUpdtLoading('正在双写提交...', 'Saving backfill record...');
+
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      updtBackfillState.submitting = false;
+      $('#btnSubmitBackfill, #btnSubmitAndNext').prop('disabled', false);
+      Swal.close();
+
+      var res;
+      try {
+        res = JSON.parse(raw || '{}');
+      } catch (e) {
+        Swal.fire({ icon: 'error', title: '解析失败', text: '服务端返回格式异常' });
+        return;
+      }
+
+      if (!res.ok) {
+        Swal.fire({ icon: 'error', title: '提交失败', text: res.error || '写入失败' });
+        return;
+      }
+
+      if (res.updatedRow) {
+        for (var i = 0; i < updtBackfillState.rows.length; i++) {
+          if (updtBackfillState.rows[i].rowNumber === res.updatedRow.rowNumber) {
+            updtBackfillState.rows[i] = res.updatedRow;
+            break;
+          }
+        }
+        updtBackfillState.currentRow = res.updatedRow;
+        $('#mExistingHandover').text(res.updatedRow.handover || '无');
+      }
+      renderUpdtTable();
+
+      if (keepOpenForSameMachine) {
+        resetBackfillForm();
+        Swal.fire({
+          toast: true,
+          position: 'top-end',
+          icon: 'success',
+          title: '已提交，可继续补录同机台其他班次',
+          showConfirmButton: false,
+          timer: 2000
+        });
+      } else {
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('backfillModal')).hide();
+        Swal.fire({
+          toast: true,
+          position: 'top-end',
+          icon: 'success',
+          title: '补录已写入 Top5 表与 Shift_Records',
+          showConfirmButton: false,
+          timer: 2200
+        });
+      }
+    })
+    .withFailureHandler(function (err) {
+      updtBackfillState.submitting = false;
+      $('#btnSubmitBackfill, #btnSubmitAndNext').prop('disabled', false);
+      Swal.close();
+      Swal.fire({
+        icon: 'error',
+        title: '提交失败',
+        text: (err && err.message) ? err.message : String(err || '未知错误')
+      });
+    })
+    .submitUpdtTop5Backfill(getUpdtEdsActorName(), payload);
+}
+
+$(document).ready(function () {
+  var ctx = window.__UPDT_PAGE_CTX || {};
+  if (ctx.webPage) sessionStorage.setItem('siWebPage', ctx.webPage);
+  if (ctx.name) sessionStorage.setItem('Name', ctx.name);
+  if (ctx.id) sessionStorage.setItem('ID', ctx.id);
+
+  var displayName = getUpdtEdsActorName();
+  $('#name').text(displayName || '用户');
+
+  function startInit() {
+    loadUpdtBackfillData('');
+  }
+
+  if (typeof google !== 'undefined' && google.script && google.script.url) {
+    google.script.url.getLocation(function (loc) {
+      var p = (loc && loc.parameter) || {};
+      if (!ctx.name && p.Name) {
+        sessionStorage.setItem('Name', p.Name);
+        $('#name').text(p.Name);
+      }
+      startInit();
+    });
+  } else {
+    startInit();
+  }
+
+  $('#filterDate').on('change', function () {
+    loadUpdtBackfillData($(this).val());
+  });
+  $('#filterWorkshop, #filterScope').on('change', function () {
+    renderUpdtTable();
+  });
+  $('#btnRefresh').on('click', function () {
+    loadUpdtBackfillData($('#filterDate').val() || '');
+  });
+  $(document).on('click', '.btn-open-backfill', function () {
+    openBackfillModal(Number($(this).attr('data-row')));
+  });
+  $('#btnSubmitBackfill').on('click', function () {
+    submitBackfill(false);
+  });
+  $('#btnSubmitAndNext').on('click', function () {
+    submitBackfill(true);
+  });
+});
+</script>

@@ -312,6 +312,7 @@ function doGet(e) {
   Route.path("EDS_MyTasks", loadEDSMyTasks);
   Route.path("CycleMonitor", loadCycleMonitor);
   Route.path("CycleLowLimitCloseloop", loadCycleLowLimitCloseloop);
+  Route.path("UpdtTop5Backfill", loadUpdtTop5Backfill);
   Route.path("TaskMonitor", loadTaskMonitor);
   Route.path("NPI_ProcessRecord", loadNPIProcessRecord);
   Route.path("NPI_Dashboard", loadNPIDashboard);
@@ -1616,6 +1617,18 @@ function loadCycleLowLimitCloseloop(webPage, id, name, process) {
     intoWebType: process || ""
   })
     .setTitle("周期低下限闭环 | Cycle Low-Limit Closeloop")
+    .setFaviconUrl(webIconUrl);
+}
+
+function loadUpdtTop5Backfill(webPage, id, name, process) {
+  let pageUrl = webPage || getReleaseWebPage();
+  return render("UpdtTop5Backfill", {
+    webPage: pageUrl,
+    intoWebID: id || "",
+    intoWebName: name || "",
+    intoWebType: process || ""
+  })
+    .setTitle("UPDT Top5 交班补录 | UPDT Top5 Shift Backfill")
     .setFaviconUrl(webIconUrl);
 }
 

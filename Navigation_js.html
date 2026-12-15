@@ -86,6 +86,23 @@
       })
       .checkEDSTaskPermission(name, '');
 
+    // UPDT Top5 交班补录权限检查
+    google.script.run
+      .withSuccessHandler((result) => {
+        try {
+          const perm = JSON.parse(result || '{}');
+          if (perm.allowed) {
+            $('#UpdtTop5BackfillCardWrap').show();
+          }
+        } catch (e) {
+          console.error('UPDT Top5 backfill permission parse error', e);
+        }
+      })
+      .withFailureHandler((error) => {
+        console.error('UPDT Top5 backfill permission check failed', error);
+      })
+      .checkUpdtTop5BackfillPermission(name);
+
     $('#PM').click(() => {
         $('#pmModal').modal('show');
     });
@@ -390,6 +407,15 @@
 
     $('#INJSDMSummary').on('click', () => {
         let url = siWebPage + '?v=INJ_SDM_Summary'
+            + '&ID=' + encodeURIComponent(id || '')
+            + '&Name=' + encodeURIComponent(name || '')
+            + '&Process=' + encodeURIComponent(process || '')
+            + '&Workshop=' + encodeURIComponent(workshop || '');
+        window.open(url);
+    });
+
+    $('#UpdtTop5Backfill').on('click', () => {
+        let url = siWebPage + '?v=UpdtTop5Backfill'
             + '&ID=' + encodeURIComponent(id || '')
             + '&Name=' + encodeURIComponent(name || '')
             + '&Process=' + encodeURIComponent(process || '')
