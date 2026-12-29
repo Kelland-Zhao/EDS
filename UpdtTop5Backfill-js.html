@@ -4,6 +4,8 @@ const swalHtml = (cn, en) => `<div>${cn}<div style="font-size:0.85em;color:#888;
 
 var updtBackfillState = {
   user: null,
+  preview: null,
+  unlisted: [],
   targetDate: '',
   availableDates: [],
   rows: [],
@@ -58,6 +60,7 @@ function loadUpdtBackfillData(requestedDate) {
       $('#accessDeniedPanel').addClass('d-none');
       $('#mainContentPanel').removeClass('d-none');
 
+      updtBackfillState.unlisted = res.unlisted || [];
       updtBackfillState.user = res.user || {};
       updtBackfillState.targetDate = res.targetDate || '';
       updtBackfillState.availableDates = Array.isArray(res.availableDates) ? res.availableDates : [];
@@ -129,6 +132,11 @@ function renderUpdtTable() {
     return wsFilter === 'ALL' || r.workshop === wsFilter;
   });
   renderUpdtSummaryBadges(wsRows);
+  var extras = updtBackfillState.unlisted.filter(function(r){return wsFilter==='ALL' || r.workshop===wsFilter;});
+  $('#updtUnlisted').toggleClass('d-none',!extras.length).text(
+    '主库已补录、未进入原表名单（不计入 Top5）\n'+extras.map(function(r){
+      return [updtBackfillState.targetDate,r.workshop,r.machineNo,r.handover].join(' ');
+    }).join('\n'));
 
   var visibleRows = wsRows.filter(function (r) {
     return scopeFilter === 'ALL' || r.isLeak;
@@ -173,9 +181,9 @@ function renderUpdtTable() {
         <td class="handover-cell">${escUpdtHtml(row.handover || '无')}</td>
         <td class="recon-cell">${reconBadge}<span>${escUpdtHtml(row.reconciliation)}</span></td>
         <td class="text-center">
-          <button type="button" class="btn btn-sm btn-outline-danger btn-open-backfill" data-row="${row.rowNumber}">
+          ${row.duplicateSource ? '<span class="text-danger">原表重复，暂停补录</span>' : `<button type="button" class="btn btn-sm btn-outline-danger btn-open-backfill" data-row="${row.rowNumber}">
             <i class="bi bi-plus-circle"></i> 补录
-          </button>
+          </button>`}
         </td>
       </tr>`;
     $tbody.append(trHtml);
@@ -203,8 +211,14 @@ function openBackfillModal(rowNumber) {
       break;
     }
   }
-  if (!target) return;
+  if (target) showUpdtForm(target);
+}
 
+function showUpdtForm(target) {
+  $('#updtModalTitle').text(target.preview ? '试算机台交班补录' : '原表机台交班补录');
+  $('#updtWriteRule').text(target.preview
+    ? '提交会写入真实交班主库 Shift_Records，不新增 Top5 原表行。'
+    : '提交写入 Shift_Records 并同步原表交班记录和 MDT 对账结论。');
   updtBackfillState.currentRow = target;
   $('#mDate').text(target.date);
   $('#mWorkshopType').text(target.workshop + ' / ' + (target.machineType || '-'));
@@ -243,8 +257,8 @@ function collectAndValidateForm() {
     Swal.fire({ icon: 'warning', title: '请选择维修分类', text: '请选择设备维修 / 模具维修 / 自动化维修 / 工艺调整' });
     return null;
   }
-  if (!minutesRaw || isNaN(minutes) || minutes <= 0 || minutes > 1440) {
-    Swal.fire({ icon: 'warning', title: '维修时间无效', text: '请填写大于 0 且不超过 1440 的维修分钟数' });
+  if (!minutesRaw || !Number.isInteger(minutes) || minutes <= 0 || minutes > 1440) {
+    Swal.fire({ icon: 'warning', title: '维修时间无效', text: '请填写 1 至 1440 的整数分钟' });
     return null;
   }
   if (!problemDesc) {
@@ -257,7 +271,8 @@ function collectAndValidateForm() {
   }
 
   return {
-    rowNumber: row.rowNumber,
+    preview: !!row.preview,
+    rowNumber: row.rowNumber || 0,
     date: row.date,
     workshop: row.workshop,
     machineType: row.machineType,
@@ -281,7 +296,7 @@ function submitBackfill(keepOpenForSameMachine) {
 
   updtBackfillState.submitting = true;
   $('#btnSubmitBackfill, #btnSubmitAndNext').prop('disabled', true);
-  showUpdtLoading('正在双写提交...', 'Saving backfill record...');
+  showUpdtLoading('正在核对并提交补录...', 'Saving backfill record...');
 
   google.script.run
     .withSuccessHandler(function (raw) {
@@ -302,7 +317,19 @@ function submitBackfill(keepOpenForSameMachine) {
         return;
       }
 
-      if (res.updatedRow) {
+      if (res.masterOnly) {
+        var preview = updtBackfillState.preview;
+        var saved = res.updatedRow;
+        updtBackfillState.currentRow = saved;
+        $('#mExistingHandover').text(saved.handover);
+        $('#mMdtSummary').text(saved.mdtSummary);
+        if (preview && preview.date === saved.date) {
+          preview.rows = preview.rows.map(function(r){
+            return r.machineNo===saved.machineNo && r.workshop===saved.workshop ? saved : r;
+          });
+          $('#updtPreviewResult').html(renderUpdtPreview(preview));
+        }
+      } else if (res.updatedRow) {
         for (var i = 0; i < updtBackfillState.rows.length; i++) {
           if (updtBackfillState.rows[i].rowNumber === res.updatedRow.rowNumber) {
             updtBackfillState.rows[i] = res.updatedRow;
@@ -320,7 +347,7 @@ function submitBackfill(keepOpenForSameMachine) {
           toast: true,
           position: 'top-end',
           icon: 'success',
-          title: '已提交，可继续补录同机台其他班次',
+          title: res.duplicate ? '已有相同补录，未重复写入' : '已提交，可继续补录同机台其他班次',
           showConfirmButton: false,
           timer: 2000
         });
@@ -330,7 +357,7 @@ function submitBackfill(keepOpenForSameMachine) {
           toast: true,
           position: 'top-end',
           icon: 'success',
-          title: '补录已写入 Top5 表与 Shift_Records',
+          title: res.duplicate ? '已有相同补录，未重复写入' : (res.masterOnly ? '已写入交班主库，未新增 Top5 行' : '补录已写入 Top5 表与 Shift_Records'),
           showConfirmButton: false,
           timer: 2200
         });
@@ -347,6 +374,58 @@ function submitBackfill(keepOpenForSameMachine) {
       });
     })
     .submitUpdtTop5Backfill(getUpdtEdsActorName(), payload);
+}
+
+function renderUpdtPreview(res) {
+  var esc = escUpdtHtml;
+  var matched = res.originalCount - res.onlyOriginal.length;
+  var same = res.rows.filter(function(r){return r.difference === '一致';}).length;
+  var summary = esc(res.date) + ' · 试算 ' + res.rows.length + ' 台 · 原表 ' + res.originalCount +
+    ' 台 · 共同入选 ' + matched + ' 台 · 对比字段一致 ' + same + ' 台';
+  var canSubmit = res.originalCount === 0;
+  var note = canSubmit ? '原表尚未生成。补录会写入真实交班主库，Retool 补跑后按机台合并。'
+    : '该日已有原表数据，请在下方原表区补录。';
+  var html = '<div class="alert alert-info py-2 mb-2">' + summary + '。' + note + '</div>';
+  if (res.onlyOriginal.length) {
+    html += '<div class="alert alert-warning py-2">仅原表入选 ' + res.onlyOriginal.map(function(r){
+      return esc([r.workshop,r.machineType,r.machineNo,r.updt].join(' '));
+    }).join('、') + '</div>';
+  }
+  if (!res.rows.length) return html+'没有符合试算条件的机台，请检查源数据。';
+  html += '<div class="table-responsive" style="max-height:52vh"><table class="table table-sm table-bordered small align-middle">' +
+    '<thead class="table-light sticky-top"><tr><th>车间 / 机型</th><th>机台</th><th>试算 / 标准 UPDT</th>' +
+    '<th>损失及保养</th><th>交班记录</th><th>MDT 对账</th><th>与原表对比（显示原值）</th></tr></thead><tbody>';
+  res.rows.forEach(function(r,index) {
+    var action = canSubmit ? '<br><button type="button" class="btn btn-sm btn-outline-danger btn-preview-backfill" data-index="'+index+'">交班补录</button>' : '';
+    html += '<tr><td>'+esc(r.workshop)+' / '+esc(r.machineType)+'</td><td>'+esc(r.machineNo)+
+      (r.tie?'<br>第五名并列':'')+'</td><td class="text-nowrap">'+esc(r.updt)+' / '+esc(r.standard)+
+      '</td><td>'+esc(r.mdtSummary)+'</td><td style="white-space:pre-wrap;min-width:220px">'+esc(r.handover)+
+      '</td><td>'+esc(r.reconciliation)+'</td><td class="'+(r.difference==='一致'?'text-success':'text-danger')+'">'+
+      esc(r.difference)+action+'</td></tr>';
+  });
+  return html+'</tbody></table></div>';
+}
+
+function requestUpdtPreview() {
+  var input = document.getElementById('updtPreviewDate');
+  if (!input.reportValidity()) return;
+  var result = $('#updtPreviewResult');
+  var controls = $('#btnUpdtPreview, #updtPreviewDate').prop('disabled',true);
+  updtBackfillState.preview = null;
+  result.text('正在读取 AEM、交班记录和原表…');
+  function fail(err) {
+    controls.prop('disabled',false);
+    result.text(err.message || '试算失败，请稍后重试');
+  }
+  google.script.run.withFailureHandler(fail).withSuccessHandler(function(raw) {
+    controls.prop('disabled',false);
+    try {
+      var res = JSON.parse(raw);
+      if (!res.ok) return result.text(res.error);
+      updtBackfillState.preview = res;
+      result.html(renderUpdtPreview(res));
+    } catch (err) { fail(err); }
+  }).previewUpdtTop5(getUpdtEdsActorName(),input.value);
 }
 
 $(document).ready(function () {
@@ -375,6 +454,15 @@ $(document).ready(function () {
     startInit();
   }
 
+  var yesterday = new Date(Date.now() - 16 * 3600000).toISOString().slice(0,10); // Shanghai UTC+8, previous day
+  $('#updtPreviewDate').attr('max',yesterday).val(yesterday).on('change',function(){ $('#updtPreviewResult').empty(); });
+  $('#updtPreviewResult').on('click','.btn-preview-backfill',function(){
+    var preview = updtBackfillState.preview;
+    if (!preview || preview.originalCount || preview.date !== $('#updtPreviewDate').val()) return;
+    var row = preview.rows[Number(this.dataset.index)];
+    if (row) showUpdtForm(Object.assign({},row,{date:preview.date,preview:true}));
+  });
+  $('#btnUpdtPreview').on('click',requestUpdtPreview);
   $('#filterDate').on('change', function () {
     loadUpdtBackfillData($(this).val());
   });
@@ -382,7 +470,10 @@ $(document).ready(function () {
     renderUpdtTable();
   });
   $('#btnRefresh').on('click', function () {
-    loadUpdtBackfillData($('#filterDate').val() || '');
+    var preview = updtBackfillState.preview;
+    updtBackfillState.preview = null;
+    $('#updtPreviewResult').empty();
+    loadUpdtBackfillData(preview ? preview.date : ($('#filterDate').val() || ''));
   });
   $(document).on('click', '.btn-open-backfill', function () {
     openBackfillModal(Number($(this).attr('data-row')));

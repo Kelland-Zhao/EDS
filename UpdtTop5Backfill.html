@@ -120,6 +120,19 @@
     </div>
 
     <div id="mainContentPanel" class="d-none">
+      <details class="card p-3 mb-3">
+        <summary class="text-primary fw-semibold">按生产日期试算 Top5 · 原表未生成时可补录</summary>
+        <div class="d-flex flex-wrap gap-2 align-items-center mt-3">
+          <label for="updtPreviewDate">试算日期</label>
+          <input type="date" id="updtPreviewDate" class="form-control form-control-sm w-auto" required>
+          <button type="button" class="btn btn-primary btn-sm" id="btnUpdtPreview">试算并对比原表</button>
+          <span class="text-muted small">包含 TB1 和 TB2，不受下方正式补录筛选影响。</span>
+        </div>
+        <p class="small text-muted my-2">按试算值排名。试算值与标准 UPDT 分别用工厂可用时间和生产可用时间作分母。6AX 暂按试算值 ≥ 4.5% 入选，第五名并列时按机台号排序。周期报警和 SDM 跟进不参与对比。</p>
+        <div id="updtPreviewResult" aria-live="polite"></div>
+      </details>
+      <div class="fw-semibold mb-2">原表交班补录</div>
+      <div id="updtUnlisted" class="alert alert-warning d-none" style="white-space:pre-wrap"></div>
       <div class="filter-bar">
         <div class="filter-controls">
           <div class="filter-item">
@@ -178,7 +191,7 @@
       <div class="modal-content">
         <div class="modal-header" style="background:#E60012;color:#fff;">
           <h5 class="modal-title" style="font-size:16px;font-weight:700;">
-            <i class="bi bi-pencil-square"></i> 补录三班交接记录（双写 Top5 表 + Shift_Records）
+            <i class="bi bi-pencil-square"></i> <span id="updtModalTitle">补录三班交接记录</span>
           </h5>
           <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
@@ -261,7 +274,7 @@
         </div>
         <div class="modal-footer justify-content-between">
           <div class="text-muted" style="font-size:11px;">
-            写入规则：主库 <code>Shift_Records</code>（日期按生产日期回补）+ Top5 <code>Sheet1</code> H/J 列
+            <span id="updtWriteRule"></span>
           </div>
           <div class="d-flex gap-2">
             <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>

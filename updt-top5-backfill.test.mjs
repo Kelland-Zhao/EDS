@@ -36,7 +36,11 @@ function createSandbox(overrides = {}) {
     })
   };
 
+  const shiftHeaders = ["编号","班次","机台号","问题描述","处理过程","状态","维修人","维修时间","故障代码","工单号","交接人","提交日期","是否转保养","填写人","车间","工序","参与人数","机型","是否已安排PM跟进","是否需要填写故障报告","是否跟随","判断是否最后","直接原因","建议措施"];
   const mockShiftWs = {
+    getLastRow: () => 1+shiftAppendedRows.length,
+    getLastColumn: () => shiftHeaders.length,
+    getRange: (r,c,n,m) => ({getValues:()=>[shiftHeaders,...shiftAppendedRows].slice(r-1,r-1+n).map(row=>row.slice(c-1,c-1+m))}),
     appendRow: (row) => {
       shiftAppendedRows.push(row);
     }
@@ -55,9 +59,10 @@ function createSandbox(overrides = {}) {
     RegExp,
     Error,
     Session: {
-      getActiveUser: () => ({ getEmail: () => overrides.activeEmail ?? 'other@colpal.com' })
+      getActiveUser: () => ({ getEmail: () => overrides.activeEmail ?? 'andy_lu@colpal.com' })
     },
     Utilities: {
+      getUuid: () => "test-id",
       formatDate: (_d, _tz, fmt) => {
         if (fmt === 'yyyy-MM-dd') return '2026-12-14';
         if (fmt === 'yyyyMMddHHmmss') return '20261215114500';
@@ -71,6 +76,7 @@ function createSandbox(overrides = {}) {
       })
     },
     SpreadsheetApp: {
+      flush: () => {},
       openById: (id) => ({
         getSheetByName: (name) => {
           if (id === '1bB4uQ8-BPNkhgJIqhcoqs7ExwZoDmZ7Fv5UV9a6KAdo' && name === 'Sheet1') return mockSheet1;
@@ -82,7 +88,7 @@ function createSandbox(overrides = {}) {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(backendCode, sandbox);
+  vm.runInContext(backendCode + fs.readFileSync(new URL('./UpdtTop5Preview.js', import.meta.url),'utf8'), sandbox);
   return { sandbox, shiftAppendedRows, sheetUpdates, getLockReleased: () => lockReleased };
 }
 
