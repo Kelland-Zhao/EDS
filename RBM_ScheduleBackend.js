@@ -799,9 +799,20 @@ function rbmWebBuildDashboardModel_(params) {
     return a.machine < b.machine ? -1 : 1;
   });
 
+  var activeRoundByConfig = {};
+  for (var p = 0; p < pendingRounds.length; p++) {
+    activeRoundByConfig[pendingRounds[p].configKey] = pendingRounds[p];
+  }
+  for (var h = 0; h < historyRounds.length; h++) {
+    if (historyRounds[h].status === '已排程') {
+      activeRoundByConfig[historyRounds[h].configKey] = historyRounds[h];
+    }
+  }
+
   var hitFullCount = 0;
   var devicesStatus = statusRows.map(function (st) {
     var conf = configsMap[st.configKey] || {};
+    var active = activeRoundByConfig[st.configKey] || null;
     var devStatus = conf.status || (['未投产', '长期停用', '报废'].indexOf(st.roundStatus) !== -1 ? st.roundStatus : '在用');
     var isHitFull = st.hitFullInterval === '是' && ['未投产', '长期停用', '报废'].indexOf(devStatus) === -1;
     if (isHitFull) hitFullCount++;
@@ -826,6 +837,8 @@ function rbmWebBuildDashboardModel_(params) {
       daysToMandatory: st.daysToMandatory,
       currentRound: st.currentRound,
       roundStatus: st.roundStatus,
+      scheduledDate: active ? (active.targetDate || '') : '',
+      activeNeedAdjust: active ? (active.needAdjust || '') : '',
       d0: st.d0,
       overdueDays: st.overdueDays,
       alertLevel: st.alertLevel,

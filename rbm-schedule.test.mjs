@@ -184,6 +184,36 @@ describe('RBM_ScheduleBackend 仪表盘聚合与 KPI', () => {
     assert.equal(model.kpis.uncommissionedCount, 1);
     assert.equal(model.pendingRounds[0].siblingCount, 2);
   });
+
+  it('devicesStatus 为已排程和待确认设备透出 scheduledDate 与 activeNeedAdjust', () => {
+    const devices = [
+      { configKey: 'E0EN0013_常规保养', machine: 'E0EN0013', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '在用', durConfig: '[80,32]' },
+      { configKey: 'H1FCS005_常规保养', machine: 'H1FCS005', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '在用', durConfig: '[80,32]' },
+      { configKey: 'H1HTA951_常规保养', machine: 'H1HTA951', workshop: 'TB1', level: '常规保养', strategyType: '6AX', status: '在用', durConfig: '16' },
+      { configKey: 'H1FCS013_常规保养', machine: 'H1FCS013', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '未投产', durConfig: '[80,32]' }
+    ];
+    const statusRows = [
+      { configKey: 'E0EN0013_常规保养', machine: 'E0EN0013', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', hitFullInterval: '是', roundStatus: '已排程' },
+      { configKey: 'H1FCS005_常规保养', machine: 'H1FCS005', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', hitFullInterval: '是', roundStatus: '待确认' },
+      { configKey: 'H1HTA951_常规保养', machine: 'H1HTA951', workshop: 'TB1', level: '常规保养', strategyType: '6AX', hitFullInterval: '否', roundStatus: '待确认' },
+      { configKey: 'H1FCS013_常规保养', machine: 'H1FCS013', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', hitFullInterval: '否', roundStatus: '未投产' }
+    ];
+    const ledgerRows = [
+      makeLedgerRow({ roundId: 'RS1', configKey: 'E0EN0013_常规保养', assetNo: 'E0EN0013', status: '已排程', needAdjust: '是', adjustDate: '2027-01-22' }),
+      makeLedgerRow({ roundId: 'RS2', configKey: 'H1FCS005_常规保养', assetNo: 'H1FCS005', status: '待确认', needAdjust: '否', planDate: '2027-01-15' }),
+      makeLedgerRow({ roundId: 'RS3', configKey: 'H1HTA951_常规保养', assetNo: 'H1HTA951', status: '待确认', needAdjust: '', adjustDate: '' })
+    ];
+    const model = rbm.rbmWebBuildDashboardModel_({
+      devices, statusRows, ledgerRows, cfg: { WRITE_TO_PMPLAN: 'FALSE', DELAY_APPROVAL_DAYS: '30' }
+    });
+    const byKey = Object.fromEntries(model.devicesStatus.map(d => [d.configKey, d]));
+    assert.equal(byKey['E0EN0013_常规保养'].scheduledDate, '2027-01-22');
+    assert.equal(byKey['E0EN0013_常规保养'].activeNeedAdjust, '是');
+    assert.equal(byKey['H1FCS005_常规保养'].scheduledDate, '2027-01-15');
+    assert.equal(byKey['H1FCS005_常规保养'].activeNeedAdjust, '否');
+    assert.equal(byKey['H1HTA951_常规保养'].scheduledDate, '');
+    assert.equal(byKey['H1FCS013_常规保养'].scheduledDate, '');
+  });
 });
 
 describe('RBM_ScheduleBackend 排程确认、审批、取消与启用', () => {

@@ -507,6 +507,15 @@ function rbmRenderStatusTable_() {
       ? '<button type="button" class="btn btn-sm btn-success py-0 px-2 btn-open-activate" data-ck="' + escRbmHtml(d.configKey) + '">投产启用</button>'
       : '<span class="text-muted small">-</span>';
 
+    var roundDateHtml = '';
+    if (d.roundStatus === '已排程') {
+      roundDateHtml = '<div class="small mono text-primary mt-1">排程：' + escRbmHtml(d.scheduledDate || '-') + '</div>';
+    } else if (d.roundStatus === '待确认') {
+      roundDateHtml = d.scheduledDate
+        ? '<div class="small mono text-muted mt-1">拟排：' + escRbmHtml(d.scheduledDate) + '</div>'
+        : '<div class="small text-danger mt-1">未排期</div>';
+    }
+
     html += '<tr class="' + (isHit ? 'row-severe' : '') + '">';
     html += '<td><div class="fw-bold">' + escRbmHtml(d.machine) + '</div><div class="small mono text-muted">' + escRbmHtml(d.configKey) + '</div></td>';
     html += '<td>' + rbmWsBadge_(d.workshop) + '</td>';
@@ -515,7 +524,7 @@ function rbmRenderStatusTable_() {
     html += '<td><div class="mono small">' + escRbmHtml(d.lastDoneDateShift || d.initBaseDateShift || '-') + '</div><div class="small text-muted">' + escRbmHtml(d.completionSource || '-') + '</div></td>';
     html += '<td>' + hoursHtml + '</td>';
     html += '<td>' + mandHtml + '</td>';
-    html += '<td><div>' + (d.currentRound ? ('第 ' + escRbmHtml(d.currentRound) + ' 轮') : '-') + '</div><div class="mt-1">' + rbmStatusBadge_(d.roundStatus) + '</div></td>';
+    html += '<td><div>' + (d.currentRound ? ('第 ' + escRbmHtml(d.currentRound) + ' 轮') : '-') + '</div><div class="mt-1">' + rbmStatusBadge_(d.roundStatus) + '</div>' + roundDateHtml + '</td>';
     html += '<td class="small note-trunc">' + escRbmHtml(d.anomalyNote || d.deviceNote || '-') + '</td>';
     html += '<td>' + actBtn + '</td>';
     html += '</tr>';
