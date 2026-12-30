@@ -103,12 +103,38 @@
       })
       .checkUpdtTop5BackfillPermission(name);
 
+    google.script.run
+      .withSuccessHandler((result) => {
+        try {
+          const perm = JSON.parse(result || "{}");
+          if (perm.allowed) {
+            $("#PM_RBM_Schedule").show();
+          }
+        } catch (e) {
+          console.error("RBM schedule permission parse error", e);
+        }
+      })
+      .withFailureHandler((error) => {
+        console.error("RBM schedule permission check failed", error);
+      })
+      .checkRbmSchedulePermission(id, name);
+
     $('#PM').click(() => {
         $('#pmModal').modal('show');
     });
 
     $('#PM_Plan').click(() => {
         let url = siWebPage + '?v=PM_Plan_1.0'
+            + '&ID=' + encodeURIComponent(id)
+            + '&Name=' + encodeURIComponent(name)
+            + '&Process=' + encodeURIComponent(process)
+            + '&Workshop=' + encodeURIComponent(workshop);
+        window.open(url);
+        $('#pmModal').modal('hide');
+    });
+
+    $('#PM_RBM_Schedule').click(() => {
+        let url = siWebPage + '?v=RBM_Schedule'
             + '&ID=' + encodeURIComponent(id)
             + '&Name=' + encodeURIComponent(name)
             + '&Process=' + encodeURIComponent(process)

@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <?!=include("Kez_Bootstrap@5.3.1_css");?>
+  <?!=include("CSS");?>
+  <?!=include("Kez_sweetalert2_js");?>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+  <style>
+    html, body { margin:0; padding:0; }
+    body { background:#f5f6f8; color:#2b2f36; font-size:13px; }
+    .rbm-topbar {
+      background:#fff; border-left:4px solid #E60012; padding:10px 16px;
+      margin:12px 0 10px 0; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,.05);
+      display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
+    }
+    .rbm-title-main { font-size:16px; font-weight:700; color:#212529; line-height:1.2; }
+    .rbm-title-sub { font-size:11px; color:#6c757d; }
+    .rbm-user-pill {
+      display:inline-flex; align-items:center; gap:6px; padding:4px 10px;
+      border-radius:16px; font-size:12px; font-weight:600; background:#f1f3f5; color:#343a40;
+    }
+    .rbm-role-badge {
+      padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600;
+    }
+    .role-planner { background:#e7f5ff; color:#1864ab; }
+    .role-manager { background:#fff5f5; color:#c92a2a; border:1px solid #ffc9c9; }
+    .role-engineer { background:#ebfbee; color:#2b8a3e; }
+    .role-mold { background:#f3f0ff; color:#5f3dc4; }
+
+    .shadow-banner {
+      background:#fff9db; border:1px solid #ffe066; border-left:4px solid #e67700;
+      border-radius:6px; padding:8px 14px; margin-bottom:10px; color:#664d03;
+      display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+      font-size:12px;
+    }
+    .formal-banner {
+      background:#ebfbee; border:1px solid #b2f2bb; border-left:4px solid #2b8a3e;
+      border-radius:6px; padding:8px 14px; margin-bottom:10px; color:#1b4332;
+      display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+      font-size:12px;
+    }
+
+    .kpi-grid {
+      display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; margin-bottom:12px;
+    }
+    @media (max-width: 900px) {
+      .kpi-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    }
+    .kpi-card {
+      background:#fff; border-radius:6px; padding:12px 14px; border:1px solid #e9ecef;
+      border-top:3px solid #ced4da; box-shadow:0 1px 3px rgba(0,0,0,.04);
+      cursor:pointer; transition:all .15s ease;
+    }
+    .kpi-card:hover { transform:translateY(-1px); box-shadow:0 3px 8px rgba(0,0,0,.08); }
+    .kpi-card.kpi-pending { border-top-color:#fd7e14; }
+    .kpi-card.kpi-overdue { border-top-color:#E60012; }
+    .kpi-card.kpi-approval { border-top-color:#6741d9; }
+    .kpi-card.kpi-full { border-top-color:#0ca678; }
+    .kpi-label { font-size:12px; color:#6c757d; font-weight:600; display:flex; justify-content:space-between; align-items:center; }
+    .kpi-value { font-size:26px; font-weight:700; color:#212529; line-height:1.15; margin:4px 0 2px 0; }
+    .kpi-value.text-red { color:#E60012; }
+    .kpi-value.text-purple { color:#6741d9; }
+    .kpi-value.text-teal { color:#099268; }
+    .kpi-sub { font-size:11px; color:#868e96; }
+
+    .rbm-panel {
+      background:#fff; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,.05);
+      border:1px solid #e9ecef; overflow:hidden;
+    }
+    .rbm-tabs {
+      border-bottom:1px solid #dee2e6; padding:6px 12px 0 12px; background:#f8f9fa; gap:4px;
+    }
+    .rbm-tabs .nav-link {
+      color:#495057; font-size:13px; font-weight:600; border:none; border-bottom:3px solid transparent;
+      border-radius:0; padding:8px 14px; background:transparent;
+    }
+    .rbm-tabs .nav-link:hover { color:#E60012; }
+    .rbm-tabs .nav-link.active { color:#E60012; border-bottom-color:#E60012; background:#fff; }
+
+    .filter-strip {
+      padding:10px 14px; border-bottom:1px solid #edf0f2; background:#fff;
+      display:flex; flex-wrap:wrap; gap:10px; align-items:end; justify-content:space-between;
+    }
+    .filter-left { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+    .filter-box { display:flex; flex-direction:column; gap:3px; min-width:125px; }
+    .filter-box label { font-size:11px; color:#6c757d; font-weight:600; margin:0; }
+
+    .table-rbm { margin-bottom:0; font-size:12px; }
+    .table-rbm thead th {
+      background:#E60012 !important; color:#fff !important; font-size:12px; font-weight:600;
+      white-space:nowrap; vertical-align:middle; padding:8px 8px;
+    }
+    .table-rbm tbody td { vertical-align:middle; padding:7px 8px; }
+    .row-severe { background:#fff5f5; }
+    .row-approval { background:#f8f5ff; }
+    .sibling-wrap { background:#f8f9fa; padding:8px 12px 10px 36px; border-top:1px dashed #dee2e6; }
+    .sibling-table th { background:#e9ecef !important; color:#343a40 !important; font-size:11px; padding:4px 8px; }
+    .sibling-table td { font-size:11px; padding:4px 8px; background:#fff; }
+
+    .badge-ws-tb1 { background:#e7f5ff; color:#1864ab; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-ws-tb2 { background:#fff3bf; color:#e67700; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-d30 { background:#ffe3e3; color:#c92a2a; border:1px solid #ffa8a8; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-d7 { background:#fff3bf; color:#d9480f; border:1px solid #ffd8a8; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-d1 { background:#e7f5ff; color:#1971c2; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-ok { background:#ebfbee; color:#2b8a3e; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-wait { background:#f3f0ff; color:#5f3dc4; border:1px solid #d0bfff; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-gray { background:#f1f3f5; color:#495057; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; }
+    .badge-cancel { background:#f8f9fa; color:#868e96; border:1px solid #dee2e6; padding:2px 6px; border-radius:4px; font-size:11px; }
+
+    .btn-expand {
+      border:none; background:transparent; color:#495057; padding:2px 4px; line-height:1;
+    }
+    .btn-expand:hover { color:#E60012; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .info-summary {
+      background:#f8f9fa; border:1px solid #e9ecef; border-left:4px solid #E60012;
+      border-radius:6px; padding:10px 12px; margin-bottom:12px;
+    }
+    .info-grid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; }
+    @media (max-width: 768px) { .info-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+    .info-item .lbl { font-size:11px; color:#6c757d; }
+    .info-item .val { font-size:12px; font-weight:600; color:#212529; }
+    .req-star { color:#E60012; font-weight:700; margin-left:2px; }
+    .access-denied-box {
+      background:#fff; border:1px solid #f5c2c7; border-left:4px solid #dc3545;
+      border-radius:6px; padding:24px; margin-top:40px; max-width:640px; margin-left:auto; margin-right:auto;
+    }
+    .note-trunc { max-width:210px; white-space:normal; word-break:break-word; line-height:1.35; }
+  </style>
+</head>
+<body>
+  <div class="container-fluid px-3 pb-4">
+    <!-- 无权限提示 -->
+    <div id="accessDeniedPanel" class="access-denied-box d-none">
+      <h5 class="text-danger fw-bold mb-2"><i class="bi bi-shield-lock me-1"></i>无法访问 RBM 保养排程与审批</h5>
+      <p id="accessDeniedMsg" class="mb-3 text-secondary"></p>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="btnDeniedBack">
+        <i class="bi bi-arrow-left me-1"></i>返回 EDS 导航
+      </button>
+    </div>
+
+    <!-- 主内容 -->
+    <div id="mainContentPanel" class="d-none">
+      <!-- 顶部栏 -->
+      <div class="rbm-topbar">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+          <div>
+            <div class="rbm-title-main"><i class="bi bi-calendar2-week text-danger me-1"></i>RBM 保养排程与审批</div>
+            <div class="rbm-title-sub">RBM Schedule &amp; Approval · 对应后台台账自动同步至 PmPlan</div>
+          </div>
+          <span class="rbm-user-pill">
+            <i class="bi bi-person-circle text-secondary"></i>
+            <span id="rbmUserName">-</span>
+            <span id="rbmUserRoleBadge" class="rbm-role-badge role-planner">-</span>
+          </span>
+        </div>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <div class="d-flex align-items-center gap-1">
+            <label for="rbmProcessSelect" class="small text-muted mb-0">工序</label>
+            <select id="rbmProcessSelect" class="form-select form-select-sm" style="width:auto;min-width:110px;"></select>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="btnRbmRefresh">
+            <i class="bi bi-arrow-clockwise me-1"></i>刷新
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-danger" id="btnRbmManualSync" disabled>
+            <i class="bi bi-cloud-upload me-1"></i>立即同步至 PmPlan
+          </button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnRbmBackNav">
+            <i class="bi bi-house me-1"></i>返回导航
+          </button>
+        </div>
+      </div>
+
+      <!-- 模式提示栏 -->
+      <div id="rbmModeBanner" class="shadow-banner">
+        <div>
+          <i class="bi bi-exclamation-triangle-fill me-1"></i>
+          <strong id="rbmModeTitle">影子试跑模式</strong>：<span id="rbmModeDesc"></span>
+        </div>
+        <div class="small text-muted" id="rbmLastRunInfo">最近计算：-</div>
+      </div>
+
+      <!-- 4 个可点击 KPI 卡片 -->
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-pending" id="kpiCardPending" title="点击查看待确认排程">
+          <div class="kpi-label"><span>待确认排程</span><i class="bi bi-hourglass-split text-warning"></i></div>
+          <div class="kpi-value" id="kpiPendingCount">0</div>
+          <div class="kpi-sub" id="kpiPendingSub">单位：项保养</div>
+        </div>
+        <div class="kpi-card kpi-overdue" id="kpiCardOverdue" title="点击筛选严重逾期(D+30)">
+          <div class="kpi-label"><span>严重逾期 (D+30)</span><i class="bi bi-alarm-fill text-danger"></i></div>
+          <div class="kpi-value text-red" id="kpiSevereCount">0</div>
+          <div class="kpi-sub" id="kpiSevereSub">待确认 0 项 · 已排程 0 项</div>
+        </div>
+        <div class="kpi-card kpi-approval" id="kpiCardApproval" title="点击查看待经理审批">
+          <div class="kpi-label"><span>待经理审批</span><i class="bi bi-shield-check" style="color:#6741d9;"></i></div>
+          <div class="kpi-value text-purple" id="kpiApprovalCount">0</div>
+          <div class="kpi-sub">超30天延期 / 连续2轮小轮</div>
+        </div>
+        <div class="kpi-card kpi-full" id="kpiCardFull" title="点击查看已跑满完整间隔设备">
+          <div class="kpi-label"><span>已跑满完整间隔</span><i class="bi bi-speedometer2" style="color:#099268;"></i></div>
+          <div class="kpi-value text-teal" id="kpiHitFullCount">0</div>
+          <div class="kpi-sub" id="kpiHitFullSub">在用设备实时状态监测</div>
+        </div>
+      </div>
+
+      <!-- 主标签页容器 -->
+      <div class="rbm-panel">
+        <ul class="nav nav-tabs rbm-tabs" id="rbmMainTabs" role="tablist">
+          <li class="nav-item" role="presentation">
+            <button class="nav-link active" id="tab-pending-btn" data-bs-toggle="tab" data-bs-target="#tab-pending" type="button" role="tab">
+              待确认排程 <span class="badge bg-warning text-dark ms-1" id="badgePendingTab">0</span>
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-approval-btn" data-bs-toggle="tab" data-bs-target="#tab-approval" type="button" role="tab">
+              经理审批 <span class="badge bg-danger ms-1 d-none" id="badgeApprovalTab">0</span>
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-history-btn" data-bs-toggle="tab" data-bs-target="#tab-history" type="button" role="tab">
+              已排程 / 历史 <span class="badge bg-secondary ms-1" id="badgeHistoryTab">0</span>
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-status-btn" data-bs-toggle="tab" data-bs-target="#tab-status" type="button" role="tab">
+              设备实时状态 <span class="badge bg-light text-dark border ms-1" id="badgeStatusTab">0</span>
+            </button>
+          </li>
+        </ul>
+
+        <div class="tab-content">
+          <!-- Tab 1: 待确认排程 -->
+          <div class="tab-pane fade show active" id="tab-pending" role="tabpanel">
+            <div class="filter-strip">
+              <div class="filter-left">
+                <div class="filter-box">
+                  <label for="fPendingWs">车间</label>
+                  <select id="fPendingWs" class="form-select form-select-sm">
+                    <option value="ALL">全部车间</option>
+                    <option value="TB1">TB1</option>
+                    <option value="TB2">TB2</option>
+                  </select>
+                </div>
+                <div class="filter-box">
+                  <label for="fPendingLevel">保养层级</label>
+                  <select id="fPendingLevel" class="form-select form-select-sm">
+                    <option value="ALL">全部层级</option>
+                    <option value="常规保养">常规保养</option>
+                    <option value="月保">月保</option>
+                  </select>
+                </div>
+                <div class="filter-box">
+                  <label for="fPendingAlert">预警 / 状态</label>
+                  <select id="fPendingAlert" class="form-select form-select-sm">
+                    <option value="ALL">全部</option>
+                    <option value="D30">严重逾期 (D+30)</option>
+                    <option value="D7">逾期 (D+7~29)</option>
+                    <option value="D1">轻微逾期 (D+1~6)</option>
+                    <option value="NORMAL">未逾期</option>
+                    <option value="APPROVAL">待经理审批</option>
+                    <option value="UNCONFIRMED">未填排程确认</option>
+                  </select>
+                </div>
+                <div class="filter-box" style="min-width:190px;">
+                  <label for="fPendingSearch">搜索机台 / 轮次ID / 机型</label>
+                  <input id="fPendingSearch" type="text" class="form-control form-control-sm" placeholder="如 H1FCS005 或 6AX">
+                </div>
+              </div>
+              <div class="small text-muted" id="pendingResultCount">显示 0 项</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-hover table-rbm">
+                <thead>
+                  <tr>
+                    <th style="width:32px;"></th>
+                    <th>机台号 / 轮次ID</th>
+                    <th>车间</th>
+                    <th>层级 / 策略机型</th>
+                    <th>触发日期 / 原因</th>
+                    <th>D0 / 逾期</th>
+                    <th>计划PM日(3周后)</th>
+                    <th>大小轮 / 执行时长</th>
+                    <th>排程确认状态</th>
+                    <th>审批 / 备注</th>
+                    <th style="min-width:130px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="pendingTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Tab 2: 经理审批 -->
+          <div class="tab-pane fade" id="tab-approval" role="tabpanel">
+            <div class="filter-strip">
+              <div class="small text-muted">
+                以下保养项因<strong>超过 30 天延期</strong>或<strong>连续 2 轮选择改小轮</strong>，当前处于拦截状态，经经理批准后才允许同步写入 <code>PmPlan</code>。
+              </div>
+              <div class="small text-muted" id="approvalResultCount">共 0 项</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-hover table-rbm">
+                <thead>
+                  <tr>
+                    <th>机台号 / 轮次ID</th>
+                    <th>车间</th>
+                    <th>层级 / 策略机型</th>
+                    <th>触发原因</th>
+                    <th>审批原因</th>
+                    <th>D0 → 拟排日期</th>
+                    <th>延期天数</th>
+                    <th>大小轮 / 执行时长</th>
+                    <th>提交申请说明</th>
+                    <th style="min-width:110px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="approvalTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Tab 3: 已排程 / 历史 -->
+          <div class="tab-pane fade" id="tab-history" role="tabpanel">
+            <div class="filter-strip">
+              <div class="filter-left">
+                <div class="filter-box">
+                  <label for="fHistStatus">轮次状态</label>
+                  <select id="fHistStatus" class="form-select form-select-sm">
+                    <option value="ALL">全部</option>
+                    <option value="已排程">已排程</option>
+                    <option value="已完工">已完工</option>
+                    <option value="已取消">已取消</option>
+                  </select>
+                </div>
+                <div class="filter-box">
+                  <label for="fHistWs">车间</label>
+                  <select id="fHistWs" class="form-select form-select-sm">
+                    <option value="ALL">全部车间</option>
+                    <option value="TB1">TB1</option>
+                    <option value="TB2">TB2</option>
+                  </select>
+                </div>
+                <div class="filter-box">
+                  <label for="fHistLevel">保养层级</label>
+                  <select id="fHistLevel" class="form-select form-select-sm">
+                    <option value="ALL">全部层级</option>
+                    <option value="常规保养">常规保养</option>
+                    <option value="月保">月保</option>
+                  </select>
+                </div>
+                <div class="filter-box" style="min-width:190px;">
+                  <label for="fHistSearch">搜索机台 / 轮次ID</label>
+                  <input id="fHistSearch" type="text" class="form-control form-control-sm" placeholder="输入机台号或轮次ID">
+                </div>
+              </div>
+              <div class="small text-muted" id="historyResultCount">显示 0 项</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-hover table-rbm">
+                <thead>
+                  <tr>
+                    <th style="width:32px;"></th>
+                    <th>机台号 / 轮次ID</th>
+                    <th>车间</th>
+                    <th>层级 / 策略机型</th>
+                    <th>状态</th>
+                    <th>D0 / 排程日期</th>
+                    <th>逾期</th>
+                    <th>时长 / 大小轮</th>
+                    <th>实际完工日期</th>
+                    <th>主计划同步状态</th>
+                    <th>审批 / 备注</th>
+                    <th style="min-width:110px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Tab 4: 设备实时状态 -->
+          <div class="tab-pane fade" id="tab-status" role="tabpanel">
+            <div class="filter-strip">
+              <div class="filter-left">
+                <div class="filter-box">
+                  <label for="fStatusDev">设备 / 轮次状态</label>
+                  <select id="fStatusDev" class="form-select form-select-sm">
+                    <option value="ALL">全部</option>
+                    <option value="IN_USE">在用（含运行中/待确认/已排程）</option>
+                    <option value="未投产">未投产</option>
+                    <option value="长期停用">长期停用</option>
+                    <option value="报废">报废</option>
+                    <option value="异常">配置/跳过告警</option>
+                  </select>
+                </div>
+                <div class="filter-box">
+                  <label for="fStatusWs">车间</label>
+                  <select id="fStatusWs" class="form-select form-select-sm">
+                    <option value="ALL">全部车间</option>
+                    <option value="TB1">TB1</option>
+                    <option value="TB2">TB2</option>
+                  </select>
+                </div>
+                <div class="filter-box">
+                  <label for="fStatusLevel">保养层级</label>
+                  <select id="fStatusLevel" class="form-select form-select-sm">
+                    <option value="ALL">全部层级</option>
+                    <option value="常规保养">常规保养</option>
+                    <option value="月保">月保</option>
+                  </select>
+                </div>
+                <div class="form-check mb-1 ms-1">
+                  <input class="form-check-input" type="checkbox" id="fStatusHitFull">
+                  <label class="form-check-label small fw-semibold" for="fStatusHitFull">仅看已跑满完整间隔</label>
+                </div>
+                <div class="filter-box" style="min-width:190px;">
+                  <label for="fStatusSearch">搜索机台 / 策略机型</label>
+                  <input id="fStatusSearch" type="text" class="form-control form-control-sm" placeholder="如 H1FCS013">
+                </div>
+              </div>
+              <div class="small text-muted" id="statusResultCount">显示 0 项</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-hover table-rbm">
+                <thead>
+                  <tr>
+                    <th>机台号 / 配置键</th>
+                    <th>车间</th>
+                    <th>层级 / 策略机型</th>
+                    <th>设备状态</th>
+                    <th>上次有效完工日期班次 / 来源</th>
+                    <th>累计 / 提醒 / 完整 (h)</th>
+                    <th>强制到期日 / 剩余天</th>
+                    <th>当前轮次 / 状态</th>
+                    <th>异常提示 / 备注</th>
+                    <th style="min-width:95px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="statusTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 1: 排程确认 -->
+  <div class="modal fade" id="confirmModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header py-2">
+          <h6 class="modal-title fw-bold"><i class="bi bi-calendar-check text-danger me-1"></i>排程确认 / Schedule Confirmation</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="info-summary">
+            <div class="info-grid">
+              <div class="info-item"><div class="lbl">机台号</div><div class="val" id="cfMachine">-</div></div>
+              <div class="info-item"><div class="lbl">车间 / 层级 / 机型</div><div class="val" id="cfMeta">-</div></div>
+              <div class="info-item"><div class="lbl">原始应保养日 D0</div><div class="val mono" id="cfD0">-</div></div>
+              <div class="info-item"><div class="lbl">计划PM日(3周后)</div><div class="val mono" id="cfPlanDate">-</div></div>
+              <div class="info-item"><div class="lbl">触发日期</div><div class="val mono" id="cfTriggerDate">-</div></div>
+              <div class="info-item"><div class="lbl">触发原因</div><div class="val" id="cfTriggerReason">-</div></div>
+              <div class="info-item"><div class="lbl">推荐保养时长</div><div class="val" id="cfRecDur">-</div></div>
+              <div class="info-item"><div class="lbl">包含配套对象</div><div class="val" id="cfSiblingCount">-</div></div>
+            </div>
+          </div>
+
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label fw-semibold mb-1">是否需调整日期<span class="req-star">*</span></label>
+              <div class="d-flex gap-2">
+                <div class="form-check border rounded px-3 py-2 flex-fill">
+                  <input class="form-check-input" type="radio" name="cfNeedAdjust" id="cfAdjNo" value="否">
+                  <label class="form-check-label small fw-semibold" for="cfAdjNo">否（按计划PM日）</label>
+                </div>
+                <div class="form-check border rounded px-3 py-2 flex-fill">
+                  <input class="form-check-input" type="radio" name="cfNeedAdjust" id="cfAdjYes" value="是">
+                  <label class="form-check-label small fw-semibold" for="cfAdjYes">是（指定调整日期）</label>
+                </div>
+              </div>
+            </div>
+            <div class="col-md-6">
+              <label for="cfAdjustDate" class="form-label fw-semibold mb-1">调整日期（YYYY-MM-DD）</label>
+              <input type="date" id="cfAdjustDate" class="form-control form-control-sm" disabled>
+              <div id="cfDelayPreview" class="small mt-1 text-muted">选择日期后自动计算相对 D0 的累计延期天数。</div>
+            </div>
+
+            <div class="col-md-6">
+              <label for="cfAdjustScale" class="form-label fw-semibold mb-1">调整大小轮</label>
+              <select id="cfAdjustScale" class="form-select form-select-sm">
+                <option value="不调整">不调整（按推荐时长）</option>
+                <option value="改大轮">改大轮</option>
+                <option value="改小轮">改小轮</option>
+              </select>
+              <div id="cfScaleNote" class="small mt-1 text-muted"></div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label fw-semibold mb-1">执行保养时长预览</label>
+              <div class="border rounded px-3 py-2 bg-light d-flex align-items-center justify-content-between">
+                <span class="fw-bold fs-6" id="cfEffDurPreview">-</span>
+                <span class="small text-muted" id="cfRecentHistory"></span>
+              </div>
+            </div>
+
+            <div class="col-12 d-none" id="cfApprovalWarnBox">
+              <div class="alert alert-warning py-2 px-3 mb-0 small">
+                <i class="bi bi-shield-exclamation me-1"></i>
+                <strong id="cfApprovalWarnText"></strong>
+              </div>
+            </div>
+
+            <div class="col-12">
+              <label for="cfReason" class="form-label fw-semibold mb-1">
+                申请原因 / 排程备注 <span id="cfReasonReqStar" class="req-star d-none">*</span>
+              </label>
+              <textarea id="cfReason" class="form-control form-control-sm" rows="2" placeholder="触发超30天延期或连续2轮小轮时必填原因；其他情况选填"></textarea>
+            </div>
+
+            <div class="col-12 d-none" id="cfManagerDirectWrap">
+              <div class="form-check bg-light border rounded px-3 py-2">
+                <input class="form-check-input" type="checkbox" id="cfManagerDirectApprove">
+                <label class="form-check-label small fw-semibold text-danger" for="cfManagerDirectApprove">
+                  由本人（经理）直接批准此项审批条件，并跳过「待经理审批」队列
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer py-2 justify-content-between">
+          <div class="small text-muted">提交后写入 V2 台账，等待每天 15:00 自动同步（主机确认会自动继承给空白配套行）。</div>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btnSubmitConfirm">确认提交排程</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: 经理审批 -->
+  <div class="modal fade" id="approvalModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header py-2">
+          <h6 class="modal-title fw-bold"><i class="bi bi-shield-check text-danger me-1"></i>经理审批 / Manager Approval</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="info-summary">
+            <div class="info-grid">
+              <div class="info-item"><div class="lbl">机台号 / 轮次ID</div><div class="val" id="apMachine">-</div></div>
+              <div class="info-item"><div class="lbl">审批原因</div><div class="val text-danger" id="apReasons">-</div></div>
+              <div class="info-item"><div class="lbl">D0 → 拟排日期</div><div class="val mono" id="apDates">-</div></div>
+              <div class="info-item"><div class="lbl">大小轮 / 执行时长</div><div class="val" id="apScaleDur">-</div></div>
+            </div>
+            <div class="mt-2 small">
+              <span class="text-muted">提交说明 / 历史记录：</span>
+              <span id="apSubmittedNote" class="text-dark"></span>
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label fw-semibold mb-1">审批结论<span class="req-star">*</span></label>
+            <div class="d-flex gap-2">
+              <div class="form-check border rounded px-3 py-2 flex-fill">
+                <input class="form-check-input" type="radio" name="apDecision" id="apApprove" value="approve">
+                <label class="form-check-label small fw-semibold text-success" for="apApprove">批准（放行同步至 PmPlan）</label>
+              </div>
+              <div class="form-check border rounded px-3 py-2 flex-fill">
+                <input class="form-check-input" type="radio" name="apDecision" id="apReject" value="reject">
+                <label class="form-check-label small fw-semibold text-danger" for="apReject">驳回（退回待确认排程重新安排）</label>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label for="apComment" class="form-label fw-semibold mb-1">审批意见（驳回必填）</label>
+            <textarea id="apComment" class="form-control form-control-sm" rows="2" placeholder="如：同意顺延至周末停机窗口执行 / 请提前至下周"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer py-2">
+          <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnSubmitApproval">提交审批结论</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: 取消本轮 -->
+  <div class="modal fade" id="cancelModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header py-2">
+          <h6 class="modal-title fw-bold"><i class="bi bi-x-circle text-danger me-1"></i>取消本轮保养 / Cancel Round</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-warning py-2 px-3 small mb-3">
+            取消本轮仅将该轮次标记为「已取消」，<strong>不会清零运行小时，也不会覆盖原始应保养日 D0</strong>。下次日常计算将按累计运行小时重新评估。
+          </div>
+          <div class="mb-2 small">
+            <strong>机台 / 轮次ID：</strong><span id="ccMachine" class="mono">-</span>　
+            <strong>当前 D0：</strong><span id="ccD0" class="mono">-</span>
+          </div>
+          <label for="ccReason" class="form-label fw-semibold mb-1">取消原因<span class="req-star">*</span></label>
+          <textarea id="ccReason" class="form-control form-control-sm" rows="3" placeholder="请说明取消本轮的具体原因（如停产、误触发核销、与计划冲突重新评估等）"></textarea>
+        </div>
+        <div class="modal-footer py-2">
+          <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">返回</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnSubmitCancel">确认取消本轮</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: 新机投产启用 -->
+  <div class="modal fade" id="activateModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header py-2">
+          <h6 class="modal-title fw-bold"><i class="bi bi-play-circle text-success me-1"></i>新机投产启用 / Activate Machine</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="info-summary mb-3">
+            <div class="small">
+              <strong>机台号：</strong><span id="actMachine">-</span>　
+              <strong>配置键：</strong><span id="actConfigKey" class="mono">-</span><br>
+              <strong>车间 / 层级 / 策略机型：</strong><span id="actMeta">-</span>
+            </div>
+          </div>
+          <div class="row g-2">
+            <div class="col-md-7">
+              <label for="actDate" class="form-label fw-semibold mb-1">计时基准日期<span class="req-star">*</span></label>
+              <input type="date" id="actDate" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-5">
+              <label for="actShift" class="form-label fw-semibold mb-1">起始班次<span class="req-star">*</span></label>
+              <select id="actShift" class="form-select form-select-sm">
+                <option value="1">1（夜班 00:00–07:59）</option>
+                <option value="2" selected>2（早班 08:00–15:59）</option>
+                <option value="3">3（中班 16:00–23:59）</option>
+              </select>
+            </div>
+            <div class="col-12">
+              <div class="small text-muted">将写入的计时基准日期班次：<code id="actPreview">-</code></div>
+            </div>
+            <div class="col-12">
+              <label for="actNote" class="form-label fw-semibold mb-1">备注（选填）</label>
+              <input type="text" id="actNote" class="form-control form-control-sm" placeholder="如：FAT/SAT 验收完成，正式投产">
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer py-2">
+          <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="button" class="btn btn-sm btn-success" id="btnSubmitActivate">启用为「在用」</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.__RBM_PAGE_CTX = {
+      webPage: <?!= JSON.stringify(webPage || '') ?>,
+      id: <?!= JSON.stringify(intoWebID || '') ?>,
+      name: <?!= JSON.stringify(intoWebName || '') ?>,
+      process: <?!= JSON.stringify(intoWebType || '') ?>
+    };
+  </script>
+  <?!=include("Kez_jquery@3.6.4_js") ?>
+  <?!=include("Kez_bootstrap@5.3.1_js") ?>
+  <?!=include("Kez_sweetalert2_js") ?>
+  <?!=include("RBM_Schedule-js") ?>
+</body>
+</html>

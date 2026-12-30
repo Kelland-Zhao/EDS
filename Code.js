@@ -313,6 +313,7 @@ function doGet(e) {
   Route.path("CycleMonitor", loadCycleMonitor);
   Route.path("CycleLowLimitCloseloop", loadCycleLowLimitCloseloop);
   Route.path("UpdtTop5Backfill", loadUpdtTop5Backfill);
+  Route.path("RBM_Schedule", loadRbmSchedule);
   Route.path("TaskMonitor", loadTaskMonitor);
   Route.path("NPI_ProcessRecord", loadNPIProcessRecord);
   Route.path("NPI_Dashboard", loadNPIDashboard);
@@ -1629,6 +1630,18 @@ function loadUpdtTop5Backfill(webPage, id, name, process) {
     intoWebType: process || ""
   })
     .setTitle("UPDT Top5 交班补录 | UPDT Top5 Shift Backfill")
+    .setFaviconUrl(webIconUrl);
+}
+
+function loadRbmSchedule(webPage, id, name, process) {
+  let pageUrl = webPage || getReleaseWebPage();
+  return render("RBM_Schedule", {
+    webPage: pageUrl,
+    intoWebID: id || "",
+    intoWebName: name || "",
+    intoWebType: process || ""
+  })
+    .setTitle("RBM 保养排程与审批 | RBM Schedule & Approval")
     .setFaviconUrl(webIconUrl);
 }
 

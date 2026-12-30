@@ -1,0 +1,944 @@
+<script>
+var rbmState = {
+  user: null,
+  process: null,
+  data: null,
+  activeProcessCode: '',
+  expandedPending: {},
+  expandedHistory: {},
+  currentRound: null,
+  currentDevice: null,
+  submitting: false
+};
+
+function escRbmHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getRbmActor_() {
+  var ctx = window.__RBM_PAGE_CTX || {};
+  return {
+    id: String(ctx.id || sessionStorage.getItem('ID') || '').trim(),
+    name: String(ctx.name || sessionStorage.getItem('Name') || '').trim(),
+    process: String(ctx.process || '').trim()
+  };
+}
+
+function rbmGoBackNav_() {
+  var ctx = window.__RBM_PAGE_CTX || {};
+  var actor = getRbmActor_();
+  var base = ctx.webPage || '';
+  if (base) {
+    var url = base + '?v=Navigation'
+      + '&ID=' + encodeURIComponent(actor.id)
+      + '&Name=' + encodeURIComponent(actor.name)
+      + '&Process=' + encodeURIComponent(actor.process);
+    window.top.location.href = url;
+  } else {
+    window.history.back();
+  }
+}
+
+function rbmShowLoading_(titleText) {
+  Swal.fire({
+    title: titleText || '加载中...',
+    allowOutsideClick: false,
+    showConfirmButton: false,
+    didOpen: function () { Swal.showLoading(); }
+  });
+}
+
+function rbmRoleBadgeClass_(role) {
+  if (role === '经理') return 'role-manager';
+  if (role === '工程师') return 'role-engineer';
+  if (role === '模具抄送') return 'role-mold';
+  return 'role-planner';
+}
+
+function rbmWsBadge_(ws) {
+  if (ws === 'TB1') return '<span class="badge-ws-tb1">TB1</span>';
+  if (ws === 'TB2') return '<span class="badge-ws-tb2">TB2</span>';
+  return '<span class="badge-gray">' + escRbmHtml(ws || '-') + '</span>';
+}
+
+function rbmOverdueBadge_(isOverdue, overdueDays, alertLevel) {
+  var d = Number(overdueDays || 0);
+  if (isOverdue !== '是' || d <= 0) {
+    return '<span class="badge-ok">未逾期</span>';
+  }
+  if (d >= 30) {
+    return '<span class="badge-d30">逾期 ' + d + '天 · D+30</span>';
+  }
+  if (d >= 7) {
+    return '<span class="badge-d7">逾期 ' + d + '天 · D+7</span>';
+  }
+  return '<span class="badge-d1">逾期 ' + d + '天 · D+1</span>';
+}
+
+function rbmStatusBadge_(st) {
+  if (st === '待确认') return '<span class="badge bg-warning text-dark">待确认</span>';
+  if (st === '已排程') return '<span class="badge bg-primary">已排程</span>';
+  if (st === '已完工') return '<span class="badge bg-success">已完工</span>';
+  if (st === '已取消') return '<span class="badge-cancel">已取消</span>';
+  if (st === '运行中') return '<span class="badge-ok">运行中</span>';
+  if (st === '未投产') return '<span class="badge bg-info text-dark">未投产</span>';
+  if (st === '长期停用' || st === '报废') return '<span class="badge-cancel">' + escRbmHtml(st) + '</span>';
+  if (st === '跳过告警') return '<span class="badge-d30">跳过告警</span>';
+  return '<span class="badge-gray">' + escRbmHtml(st || '-') + '</span>';
+}
+
+function rbmScaleDurHtml_(item) {
+  var rec = item.recommendedDur !== '' && item.recommendedDur !== undefined ? (item.recommendedDur + 'h') : '-';
+  var eff = item.effectiveDuration !== '' && item.effectiveDuration !== undefined ? (item.effectiveDuration + 'h') : rec;
+  var adj = String(item.adjustScale || '').trim();
+  if (!adj) {
+    return '<span class="fw-semibold">' + escRbmHtml(eff) + '</span>'
+      + (item.hasAlternating ? '<div class="small text-muted">可调 ' + escRbmHtml(item.minorDur) + '/' + escRbmHtml(item.majorDur) + 'h</div>' : '');
+  }
+  var tagCls = adj === '改大轮' ? 'text-primary' : 'text-warning';
+  return '<span class="fw-semibold ' + tagCls + '">' + escRbmHtml(adj) + '</span> '
+    + '<span class="small text-muted">' + escRbmHtml(rec) + ' → </span>'
+    + '<span class="fw-bold">' + escRbmHtml(eff) + '</span>';
+}
+
+function rbmDiffDaysLocal_(ymdA, ymdB) {
+  if (!ymdA || !ymdB) return null;
+  var pa = String(ymdA).split('-');
+  var pb = String(ymdB).split('-');
+  if (pa.length !== 3 || pb.length !== 3) return null;
+  var a = Date.UTC(Number(pa[0]), Number(pa[1]) - 1, Number(pa[2]));
+  var b = Date.UTC(Number(pb[0]), Number(pb[1]) - 1, Number(pb[2]));
+  return Math.round((a - b) / 86400000);
+}
+
+function rbmFindRoundById_(roundId) {
+  if (!rbmState.data) return null;
+  var lists = [rbmState.data.pendingRounds || [], rbmState.data.historyRounds || [], rbmState.data.approvalRounds || []];
+  for (var i = 0; i < lists.length; i++) {
+    for (var j = 0; j < lists[i].length; j++) {
+      if (lists[i][j].roundId === roundId) return lists[i][j];
+    }
+  }
+  return null;
+}
+
+function rbmFindDeviceByKey_(configKey) {
+  var list = (rbmState.data && rbmState.data.devicesStatus) || [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].configKey === configKey) return list[i];
+  }
+  return null;
+}
+
+function rbmLoadDashboard_(requestedProc) {
+  var actor = getRbmActor_();
+  var procToLoad = requestedProc || rbmState.activeProcessCode || '';
+  rbmShowLoading_('正在加载 RBM 保养排程数据...');
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      Swal.close();
+      var res;
+      try {
+        res = JSON.parse(raw || '{}');
+      } catch (e) {
+        Swal.fire({ icon: 'error', title: '数据解析失败', text: '服务端返回格式异常' });
+        return;
+      }
+      if (!res.ok) {
+        $('#mainContentPanel').addClass('d-none');
+        $('#accessDeniedPanel').removeClass('d-none');
+        $('#accessDeniedMsg').text(res.error || '当前账号无权访问 RBM 保养排程与审批');
+        return;
+      }
+      $('#accessDeniedPanel').addClass('d-none');
+      $('#mainContentPanel').removeClass('d-none');
+
+      rbmState.user = res.user;
+      rbmState.process = res.process;
+      rbmState.activeProcessCode = (res.process && res.process.code) || 'INJ';
+      rbmState.data = res;
+
+      rbmRenderHeader_();
+      rbmRenderKpis_();
+      rbmRenderPendingTable_();
+      rbmRenderApprovalTable_();
+      rbmRenderHistoryTable_();
+      rbmRenderStatusTable_();
+    })
+    .withFailureHandler(function (err) {
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '读取失败', text: String(err && err.message || err) });
+    })
+    .getRbmScheduleDashboard(actor.id, actor.name, procToLoad);
+}
+
+function rbmRenderHeader_() {
+  var u = rbmState.user || {};
+  var d = rbmState.data || {};
+  $('#rbmUserName').text((u.name || '-') + (u.sapId ? '（' + u.sapId + '）' : ''));
+  $('#rbmUserRoleBadge')
+    .text(u.role || '-')
+    .removeClass('role-planner role-manager role-engineer role-mold')
+    .addClass(rbmRoleBadgeClass_(u.role));
+
+  var $sel = $('#rbmProcessSelect').empty();
+  var procs = u.allowedProcesses || [];
+  for (var i = 0; i < procs.length; i++) {
+    $sel.append($('<option>', { value: procs[i].code, text: procs[i].label }));
+  }
+  $sel.val(rbmState.activeProcessCode);
+
+  var $banner = $('#rbmModeBanner');
+  if (d.shadowMode) {
+    $banner.removeClass('formal-banner').addClass('shadow-banner');
+    $('#rbmModeTitle').text('影子试跑模式（WRITE_TO_PMPLAN ≠ TRUE）');
+    $('#rbmModeDesc').text('当前排程确认、审批、取消与新机投产仅写入 V2 台账，不会写入 PmPlan 主计划；提醒邮件仅发送至测试收件人。');
+    $('#btnRbmManualSync')
+      .prop('disabled', true)
+      .attr('title', '影子试跑模式下禁止手动写入 PmPlan');
+  } else {
+    $banner.removeClass('shadow-banner').addClass('formal-banner');
+    $('#rbmModeTitle').text('正式运行模式（WRITE_TO_PMPLAN = TRUE）');
+    $('#rbmModeDesc').text('已确认且满足审批条件的保养项将于每天 15:00 自动同步至 PmPlan，也可由计划员/经理点击右上角手动同步。');
+    $('#btnRbmManualSync')
+      .prop('disabled', !u.canSync)
+      .attr('title', u.canSync ? '将已确认且通过审批的保养项立即写入 PmPlan' : '仅计划员或经理可执行同步');
+  }
+
+  var lr = d.lastRun;
+  if (lr) {
+    $('#rbmLastRunInfo').text('最近记录：' + lr.time + ' · ' + lr.taskName + '（' + lr.status + '）');
+  } else {
+    $('#rbmLastRunInfo').text('最近记录：暂无');
+  }
+}
+
+function rbmRenderKpis_() {
+  var k = (rbmState.data && rbmState.data.kpis) || {};
+  $('#kpiPendingCount').text(k.pendingCount || 0);
+  $('#kpiPendingSub').text('其中未填排程日期：' + rbmCountUnconfirmed_() + ' 项');
+  $('#kpiSevereCount').text(k.severeOverdueCount || 0);
+  $('#kpiSevereSub').text('待确认 ' + (k.pendingSevereCount || 0) + ' 项 · 已排程 ' + (k.scheduledSevereCount || 0) + ' 项');
+  $('#kpiApprovalCount').text(k.pendingApprovalCount || 0);
+  $('#kpiHitFullCount').text(k.hitFullCount || 0);
+  $('#kpiHitFullSub').text('未投产 ' + (k.uncommissionedCount || 0) + ' 项 · 已排程 ' + (k.scheduledCount || 0) + ' 项');
+
+  $('#badgePendingTab').text(k.pendingCount || 0);
+  var $apBadge = $('#badgeApprovalTab').text(k.pendingApprovalCount || 0);
+  if ((k.pendingApprovalCount || 0) > 0) $apBadge.removeClass('d-none');
+  else $apBadge.addClass('d-none');
+  $('#badgeHistoryTab').text((rbmState.data.historyRounds || []).length);
+  $('#badgeStatusTab').text((rbmState.data.devicesStatus || []).length);
+}
+
+function rbmCountUnconfirmed_() {
+  var list = (rbmState.data && rbmState.data.pendingRounds) || [];
+  var cnt = 0;
+  for (var i = 0; i < list.length; i++) {
+    if (!list[i].needAdjust) cnt++;
+  }
+  return cnt;
+}
+
+function rbmSiblingSubRowHtml_(item, colSpan) {
+  var rows = item.siblings || [];
+  var html = '<tr class="bg-light"><td colspan="' + colSpan + '" class="p-0"><div class="sibling-wrap">';
+  html += '<div class="small fw-semibold text-secondary mb-1"><i class="bi bi-diagram-3 me-1"></i>该轮次展开明细（共 ' + rows.length + ' 行，主机确认会自动继承至空白配套行）</div>';
+  html += '<table class="table table-sm table-bordered sibling-table mb-0"><thead><tr>';
+  html += '<th>行角色</th><th>机台/资产号</th><th>配套对象号</th><th>设备类型1</th><th>设备类型2</th><th>自动化类型</th><th>推荐/执行时长</th><th>调整大小轮</th><th>确认/调整日期</th><th>同步状态</th>';
+  html += '</tr></thead><tbody>';
+  for (var i = 0; i < rows.length; i++) {
+    var s = rows[i];
+    var confTxt = s.needAdjust === '是' ? ('调整 ' + (s.adjustDate || '-')) : (s.needAdjust === '否' ? '按计划PM日' : '未填');
+    html += '<tr>';
+    html += '<td>' + (s.rowRole === '主机' ? '<strong class="text-danger">主机</strong>' : escRbmHtml(s.rowRole)) + '</td>';
+    html += '<td class="mono">' + escRbmHtml(s.assetNo) + '</td>';
+    html += '<td class="mono">' + escRbmHtml(s.auxObjNo) + '</td>';
+    html += '<td>' + escRbmHtml(s.type1 || '-') + '</td>';
+    html += '<td>' + escRbmHtml(s.type2 || '-') + '</td>';
+    html += '<td>' + escRbmHtml(s.autoType || '-') + '</td>';
+    html += '<td>' + escRbmHtml((s.duration || '-') + 'h / ' + (s.effectiveDuration || s.duration || '-') + 'h') + '</td>';
+    html += '<td>' + escRbmHtml(s.adjustScale || '不调整') + '</td>';
+    html += '<td>' + escRbmHtml(confTxt) + '</td>';
+    html += '<td>' + escRbmHtml(s.syncStatus || '-') + '</td>';
+    html += '</tr>';
+  }
+  html += '</tbody></table></div></td></tr>';
+  return html;
+}
+
+function rbmRenderPendingTable_() {
+  var u = rbmState.user || {};
+  var list = (rbmState.data && rbmState.data.pendingRounds) || [];
+  var ws = $('#fPendingWs').val();
+  var lv = $('#fPendingLevel').val();
+  var al = $('#fPendingAlert').val();
+  var q = String($('#fPendingSearch').val() || '').trim().toLowerCase();
+
+  var filtered = list.filter(function (it) {
+    if (ws !== 'ALL' && it.workshop !== ws) return false;
+    if (lv !== 'ALL' && it.level !== lv) return false;
+    if (al === 'D30' && !(it.isOverdue === '是' && it.overdueDays >= 30)) return false;
+    if (al === 'D7' && !(it.isOverdue === '是' && it.overdueDays >= 7 && it.overdueDays < 30)) return false;
+    if (al === 'D1' && !(it.isOverdue === '是' && it.overdueDays >= 1 && it.overdueDays < 7)) return false;
+    if (al === 'NORMAL' && it.isOverdue === '是') return false;
+    if (al === 'APPROVAL' && !it.hasPendingFlag) return false;
+    if (al === 'UNCONFIRMED' && it.needAdjust) return false;
+    if (q) {
+      var hay = (it.machine + ' ' + it.roundId + ' ' + it.strategyType + ' ' + it.triggerReason).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+
+  $('#pendingResultCount').text('显示 ' + filtered.length + ' / ' + list.length + ' 项');
+  var $tbody = $('#pendingTableBody');
+  if (filtered.length === 0) {
+    $tbody.html('<tr><td colspan="11" class="text-center text-muted py-4">当前筛选条件下无待确认保养项</td></tr>');
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < filtered.length; i++) {
+    var it = filtered[i];
+    var isExp = !!rbmState.expandedPending[it.roundId];
+    var rowCls = it.hasPendingFlag ? 'row-approval' : (it.isOverdue === '是' && it.overdueDays >= 30 ? 'row-severe' : '');
+    var confirmHtml = '';
+    if (it.needAdjust === '否') {
+      confirmHtml = '<span class="badge-ok">已确认·按计划</span><div class="small mono text-muted">' + escRbmHtml(it.planDate || '-') + '</div>';
+    } else if (it.needAdjust === '是') {
+      confirmHtml = '<span class="badge bg-info text-dark">已确认·调整日期</span><div class="small mono">' + escRbmHtml(it.adjustDate || '-') + '</div>';
+      if (it.cumDelayDays !== '') {
+        var dCls = Number(it.cumDelayDays) > rbmState.data.delayLimit ? 'text-danger fw-bold' : 'text-muted';
+        confirmHtml += '<div class="small ' + dCls + '">距D0: ' + (it.cumDelayDays >= 0 ? '+' : '') + escRbmHtml(it.cumDelayDays) + '天</div>';
+      }
+    } else {
+      confirmHtml = '<span class="badge-gray">未填排程日期</span>';
+    }
+
+    var approvalHtml = '';
+    if (it.hasPendingFlag) {
+      approvalHtml = '<span class="badge-wait"><i class="bi bi-hourglass-split me-1"></i>待经理审批</span>';
+      if (it.approvalReasons && it.approvalReasons.length) {
+        approvalHtml += '<div class="small text-danger mt-1">' + escRbmHtml(it.approvalReasons.join('、')) + '</div>';
+      }
+    } else if (it.approvalNote) {
+      approvalHtml = '<span class="badge-ok">已审批</span><div class="small text-muted note-trunc">' + escRbmHtml(it.approvalNote) + '</div>';
+    }
+    if (it.cancelNote) {
+      approvalHtml += '<div class="small text-secondary note-trunc mt-1">' + escRbmHtml(it.cancelNote) + '</div>';
+    }
+
+    var actions = '';
+    if (u.canConfirm) {
+      actions += '<button type="button" class="btn btn-xs btn-sm btn-danger py-0 px-2 me-1 btn-open-confirm" data-rid="' + escRbmHtml(it.roundId) + '">' + (it.needAdjust ? '修改排程' : '排程确认') + '</button>';
+    }
+    if (u.canApprove && it.hasPendingFlag) {
+      actions += '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 me-1 btn-open-approval" data-rid="' + escRbmHtml(it.roundId) + '">审批</button>';
+    }
+    if (u.canCancel) {
+      actions += '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 btn-open-cancel" data-rid="' + escRbmHtml(it.roundId) + '">取消</button>';
+    }
+    if (!actions) actions = '<span class="small text-muted">只读</span>';
+
+    html += '<tr class="' + rowCls + '">';
+    html += '<td class="text-center"><button type="button" class="btn-expand btn-toggle-pending" data-rid="' + escRbmHtml(it.roundId) + '"><i class="bi ' + (isExp ? 'bi-chevron-down' : 'bi-chevron-right') + '"></i></button></td>';
+    html += '<td><div class="fw-bold">' + escRbmHtml(it.machine) + '</div><div class="small mono text-muted">' + escRbmHtml(it.roundId) + '</div></td>';
+    html += '<td>' + rbmWsBadge_(it.workshop) + '</td>';
+    html += '<td><div>' + escRbmHtml(it.level) + '</div><div class="small text-muted">' + escRbmHtml(it.strategyType) + '</div></td>';
+    html += '<td><div class="mono">' + escRbmHtml(it.triggerDate || '-') + '</div><div class="small text-muted">' + escRbmHtml(it.triggerReason || '-') + '</div></td>';
+    html += '<td><div class="mono fw-semibold">' + escRbmHtml(it.d0 || '-') + '</div><div class="mt-1">' + rbmOverdueBadge_(it.isOverdue, it.overdueDays, it.alertLevel) + '</div></td>';
+    html += '<td class="mono">' + escRbmHtml(it.planDate || '-') + '</td>';
+    html += '<td>' + rbmScaleDurHtml_(it) + '<div class="small text-muted">共 ' + it.siblingCount + ' 行</div></td>';
+    html += '<td>' + confirmHtml + '</td>';
+    html += '<td>' + (approvalHtml || '<span class="text-muted">-</span>') + '</td>';
+    html += '<td style="white-space:nowrap;">' + actions + '</td>';
+    html += '</tr>';
+    if (isExp) {
+      html += rbmSiblingSubRowHtml_(it, 11);
+    }
+  }
+  $tbody.html(html);
+}
+
+function rbmRenderApprovalTable_() {
+  var u = rbmState.user || {};
+  var list = (rbmState.data && rbmState.data.approvalRounds) || [];
+  $('#approvalResultCount').text('共 ' + list.length + ' 项');
+  var $tbody = $('#approvalTableBody');
+  if (list.length === 0) {
+    $tbody.html('<tr><td colspan="10" class="text-center text-muted py-4">当前无待经理审批的保养项</td></tr>');
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i];
+    var btn = u.canApprove
+      ? '<button type="button" class="btn btn-sm btn-danger py-0 px-2 btn-open-approval" data-rid="' + escRbmHtml(it.roundId) + '">批准 / 驳回</button>'
+      : '<span class="badge-wait">待经理审批</span>';
+    html += '<tr class="row-approval">';
+    html += '<td><div class="fw-bold">' + escRbmHtml(it.machine) + '</div><div class="small mono text-muted">' + escRbmHtml(it.roundId) + '</div></td>';
+    html += '<td>' + rbmWsBadge_(it.workshop) + '</td>';
+    html += '<td><div>' + escRbmHtml(it.level) + '</div><div class="small text-muted">' + escRbmHtml(it.strategyType) + '</div></td>';
+    html += '<td class="small">' + escRbmHtml(it.triggerReason || '-') + '</td>';
+    html += '<td><span class="badge-d30">' + escRbmHtml((it.approvalReasons || []).join('、') || '需经理审批') + '</span></td>';
+    html += '<td class="mono">' + escRbmHtml(it.d0 || '-') + ' → <strong>' + escRbmHtml(it.targetDate || '-') + '</strong></td>';
+    html += '<td class="fw-bold text-danger">' + (it.cumDelayDays !== '' ? ('+' + escRbmHtml(it.cumDelayDays) + '天') : '-') + '</td>';
+    html += '<td>' + rbmScaleDurHtml_(it) + '</td>';
+    html += '<td class="small note-trunc">' + escRbmHtml(it.cancelNote || '-') + '</td>';
+    html += '<td>' + btn + '</td>';
+    html += '</tr>';
+  }
+  $tbody.html(html);
+}
+
+function rbmRenderHistoryTable_() {
+  var u = rbmState.user || {};
+  var list = (rbmState.data && rbmState.data.historyRounds) || [];
+  var st = $('#fHistStatus').val();
+  var ws = $('#fHistWs').val();
+  var lv = $('#fHistLevel').val();
+  var q = String($('#fHistSearch').val() || '').trim().toLowerCase();
+
+  var filtered = list.filter(function (it) {
+    if (st !== 'ALL' && it.status !== st) return false;
+    if (ws !== 'ALL' && it.workshop !== ws) return false;
+    if (lv !== 'ALL' && it.level !== lv) return false;
+    if (q) {
+      var hay = (it.machine + ' ' + it.roundId + ' ' + it.strategyType + ' ' + it.syncStatus).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+
+  $('#historyResultCount').text('显示 ' + filtered.length + ' / ' + list.length + ' 项');
+  var $tbody = $('#historyTableBody');
+  if (filtered.length === 0) {
+    $tbody.html('<tr><td colspan="12" class="text-center text-muted py-4">当前筛选条件下无记录</td></tr>');
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < filtered.length; i++) {
+    var it = filtered[i];
+    var isExp = !!rbmState.expandedHistory[it.roundId];
+    var actions = '';
+    if (it.status === '已排程') {
+      if (u.canConfirm) {
+        actions += '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 me-1 btn-open-confirm" data-rid="' + escRbmHtml(it.roundId) + '">改期</button>';
+      }
+      if (u.canCancel) {
+        actions += '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 btn-open-cancel" data-rid="' + escRbmHtml(it.roundId) + '">取消</button>';
+      }
+    }
+    if (!actions) actions = '<span class="small text-muted">-</span>';
+
+    html += '<tr>';
+    html += '<td class="text-center"><button type="button" class="btn-expand btn-toggle-hist" data-rid="' + escRbmHtml(it.roundId) + '"><i class="bi ' + (isExp ? 'bi-chevron-down' : 'bi-chevron-right') + '"></i></button></td>';
+    html += '<td><div class="fw-bold">' + escRbmHtml(it.machine) + '</div><div class="small mono text-muted">' + escRbmHtml(it.roundId) + '</div></td>';
+    html += '<td>' + rbmWsBadge_(it.workshop) + '</td>';
+    html += '<td><div>' + escRbmHtml(it.level) + '</div><div class="small text-muted">' + escRbmHtml(it.strategyType) + '</div></td>';
+    html += '<td>' + rbmStatusBadge_(it.status) + '</td>';
+    html += '<td class="mono"><div class="small text-muted">D0: ' + escRbmHtml(it.d0 || '-') + '</div><div>排: ' + escRbmHtml(it.targetDate || it.planDate || '-') + '</div></td>';
+    html += '<td>' + (it.status === '已排程' ? rbmOverdueBadge_(it.isOverdue, it.overdueDays, it.alertLevel) : '<span class="text-muted">-</span>') + '</td>';
+    html += '<td>' + rbmScaleDurHtml_(it) + '</td>';
+    html += '<td class="mono">' + escRbmHtml(it.actualDoneDate || '-') + '</td>';
+    html += '<td class="small note-trunc">' + escRbmHtml(it.syncStatus || '-') + '</td>';
+    html += '<td class="small note-trunc">' + escRbmHtml([it.approvalNote, it.cancelNote].filter(Boolean).join(' | ') || '-') + '</td>';
+    html += '<td style="white-space:nowrap;">' + actions + '</td>';
+    html += '</tr>';
+    if (isExp) {
+      html += rbmSiblingSubRowHtml_(it, 12);
+    }
+  }
+  $tbody.html(html);
+}
+
+function rbmRenderStatusTable_() {
+  var u = rbmState.user || {};
+  var list = (rbmState.data && rbmState.data.devicesStatus) || [];
+  var st = $('#fStatusDev').val();
+  var ws = $('#fStatusWs').val();
+  var lv = $('#fStatusLevel').val();
+  var hitOnly = $('#fStatusHitFull').prop('checked');
+  var q = String($('#fStatusSearch').val() || '').trim().toLowerCase();
+
+  var filtered = list.filter(function (d) {
+    if (st === 'IN_USE' && d.deviceStatus !== '在用') return false;
+    if (st === '未投产' && d.deviceStatus !== '未投产') return false;
+    if (st === '长期停用' && d.deviceStatus !== '长期停用') return false;
+    if (st === '报废' && d.deviceStatus !== '报废') return false;
+    if (st === '异常' && d.roundStatus !== '跳过告警' && !d.anomalyNote) return false;
+    if (ws !== 'ALL' && d.workshop !== ws) return false;
+    if (lv !== 'ALL' && d.level !== lv) return false;
+    if (hitOnly && d.hitFullInterval !== '是') return false;
+    if (q) {
+      var hay = (d.machine + ' ' + d.configKey + ' ' + d.strategyType + ' ' + d.roundStatus).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+
+  $('#statusResultCount').text('显示 ' + filtered.length + ' / ' + list.length + ' 项');
+  var $tbody = $('#statusTableBody');
+  if (filtered.length === 0) {
+    $tbody.html('<tr><td colspan="10" class="text-center text-muted py-4">当前筛选条件下无设备记录</td></tr>');
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < filtered.length; i++) {
+    var d = filtered[i];
+    var isHit = d.hitFullInterval === '是';
+    var hoursHtml = d.cumHours === '' ? '-' : (
+      '<span class="' + (isHit ? 'fw-bold text-danger' : 'fw-semibold') + '">' + escRbmHtml(d.cumHours) + '</span>'
+      + ' / ' + escRbmHtml(d.remInterval || '-') + ' / ' + escRbmHtml(d.fullInterval || '-')
+      + (isHit ? '<div><span class="badge-d30">已跑满完整间隔</span></div>' : '')
+    );
+    var mandHtml = d.mandatoryDue
+      ? ('<div class="mono">' + escRbmHtml(d.mandatoryDue) + '</div><div class="small ' + (Number(d.daysToMandatory) <= 21 ? 'text-danger fw-semibold' : 'text-muted') + '">剩余 ' + escRbmHtml(d.daysToMandatory) + ' 天</div>')
+      : '<span class="text-muted">-</span>';
+    var actBtn = (d.deviceStatus === '未投产' && u.canActivate)
+      ? '<button type="button" class="btn btn-sm btn-success py-0 px-2 btn-open-activate" data-ck="' + escRbmHtml(d.configKey) + '">投产启用</button>'
+      : '<span class="text-muted small">-</span>';
+
+    html += '<tr class="' + (isHit ? 'row-severe' : '') + '">';
+    html += '<td><div class="fw-bold">' + escRbmHtml(d.machine) + '</div><div class="small mono text-muted">' + escRbmHtml(d.configKey) + '</div></td>';
+    html += '<td>' + rbmWsBadge_(d.workshop) + '</td>';
+    html += '<td><div>' + escRbmHtml(d.level) + '</div><div class="small text-muted">' + escRbmHtml(d.strategyType) + '</div></td>';
+    html += '<td>' + rbmStatusBadge_(d.deviceStatus) + '</td>';
+    html += '<td><div class="mono small">' + escRbmHtml(d.lastDoneDateShift || d.initBaseDateShift || '-') + '</div><div class="small text-muted">' + escRbmHtml(d.completionSource || '-') + '</div></td>';
+    html += '<td>' + hoursHtml + '</td>';
+    html += '<td>' + mandHtml + '</td>';
+    html += '<td><div>' + (d.currentRound ? ('第 ' + escRbmHtml(d.currentRound) + ' 轮') : '-') + '</div><div class="mt-1">' + rbmStatusBadge_(d.roundStatus) + '</div></td>';
+    html += '<td class="small note-trunc">' + escRbmHtml(d.anomalyNote || d.deviceNote || '-') + '</td>';
+    html += '<td>' + actBtn + '</td>';
+    html += '</tr>';
+  }
+  $tbody.html(html);
+}
+
+// ==================== Modal 交互逻辑 ====================
+
+function rbmOpenConfirmModal_(roundId) {
+  var it = rbmFindRoundById_(roundId);
+  if (!it) return;
+  rbmState.currentRound = it;
+  var u = rbmState.user || {};
+
+  $('#cfMachine').text(it.machine);
+  $('#cfMeta').text(it.workshop + ' / ' + it.level + ' / ' + it.strategyType);
+  $('#cfD0').text(it.d0 || '无');
+  $('#cfPlanDate').text(it.planDate || '无');
+  $('#cfTriggerDate').text(it.triggerDate || '-');
+  $('#cfTriggerReason').text(it.triggerReason || '-');
+  $('#cfRecDur').text(it.recommendedDur !== '' ? (it.recommendedDur + 'h') : '-');
+  $('#cfSiblingCount').text(it.siblingCount + ' 行（含配套对象）');
+
+  $('input[name="cfNeedAdjust"]').prop('checked', false);
+  if (it.needAdjust === '否') $('#cfAdjNo').prop('checked', true);
+  else if (it.needAdjust === '是') $('#cfAdjYes').prop('checked', true);
+  $('#cfAdjustDate').val(it.adjustDate || it.planDate || '');
+
+  var $scaleSel = $('#cfAdjustScale');
+  if (it.hasAlternating) {
+    $scaleSel.prop('disabled', false);
+    $scaleSel.val(it.adjustScale || '不调整');
+    $('#cfScaleNote').text('支持大小轮切换：小轮 ' + it.minorDur + 'h / 大轮 ' + it.majorDur + 'h');
+  } else {
+    $scaleSel.prop('disabled', true);
+    $scaleSel.val('不调整');
+    $('#cfScaleNote').text('该机型为固定时长，不支持调整大小轮');
+  }
+
+  var histTxt = (it.recentCompleted || []).slice(0, 2).map(function (c) {
+    return 'R' + c.roundNo + ':' + (c.effectiveDuration || c.duration) + 'h';
+  }).join(', ');
+  $('#cfRecentHistory').text(histTxt ? ('近2轮：' + histTxt) : '无历史完工记录');
+
+  $('#cfReason').val('');
+  $('#cfManagerDirectApprove').prop('checked', false);
+  rbmUpdateConfirmLivePreview_();
+
+  var modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('confirmModal'));
+  modal.show();
+}
+
+function rbmUpdateConfirmLivePreview_() {
+  var it = rbmState.currentRound;
+  if (!it) return;
+  var u = rbmState.user || {};
+  var delayLimit = (rbmState.data && rbmState.data.delayLimit) || 30;
+  var needAdj = $('input[name="cfNeedAdjust"]:checked').val() || '';
+
+  $('#cfAdjustDate').prop('disabled', needAdj !== '是');
+  var targetDate = needAdj === '是' ? $('#cfAdjustDate').val() : (needAdj === '否' ? it.planDate : '');
+
+  var warnings = [];
+  if (needAdj && targetDate && it.d0) {
+    var diff = rbmDiffDaysLocal_(targetDate, it.d0);
+    if (diff !== null) {
+      if (diff > delayLimit) {
+        $('#cfDelayPreview').html('<span class="text-danger fw-bold">相对 D0 延期 +' + diff + ' 天（超过 ' + delayLimit + ' 天上限，须经理审批）</span>');
+        warnings.push('相对 D0 延期 ' + diff + ' 天（超过 ' + delayLimit + ' 天）');
+      } else {
+        $('#cfDelayPreview').html('<span class="text-success">相对 D0 偏移 ' + (diff >= 0 ? '+' : '') + diff + ' 天（在 ' + delayLimit + ' 天范围内）</span>');
+      }
+    }
+  } else if (needAdj && !targetDate) {
+    $('#cfDelayPreview').html('<span class="text-danger">请选择调整日期</span>');
+  } else {
+    $('#cfDelayPreview').html('<span class="text-muted">选择是否需调整及日期后，自动计算相对 D0 的延期天数。</span>');
+  }
+
+  var adjScale = $('#cfAdjustScale').val() || '不调整';
+  var effDur = it.recommendedDur;
+  if (it.hasAlternating) {
+    if (adjScale === '改大轮') effDur = it.majorDur;
+    else if (adjScale === '改小轮') effDur = it.minorDur;
+  }
+  $('#cfEffDurPreview').text((it.recommendedDur || '-') + 'h' + (effDur !== it.recommendedDur ? (' → ' + effDur + 'h') : ''));
+
+  if (adjScale === '改小轮' && it.consecutiveSmallRisk) {
+    warnings.push('将形成连续 2 轮小轮，须经理审批');
+  }
+
+  if (warnings.length > 0) {
+    $('#cfApprovalWarnBox').removeClass('d-none');
+    $('#cfApprovalWarnText').text('将触发经理审批拦截：' + warnings.join('；') + '。批准前不会同步写入 PmPlan。');
+    $('#cfReasonReqStar').removeClass('d-none');
+    if (u.isManager) $('#cfManagerDirectWrap').removeClass('d-none');
+    else $('#cfManagerDirectWrap').addClass('d-none');
+  } else {
+    $('#cfApprovalWarnBox').addClass('d-none');
+    $('#cfReasonReqStar').addClass('d-none');
+    $('#cfManagerDirectWrap').addClass('d-none');
+    $('#cfManagerDirectApprove').prop('checked', false);
+  }
+}
+
+function rbmSubmitConfirm_() {
+  if (rbmState.submitting || !rbmState.currentRound) return;
+  var needAdj = $('input[name="cfNeedAdjust"]:checked').val() || '';
+  if (!needAdj) {
+    Swal.fire({ icon: 'warning', title: '请选择是否需调整日期' });
+    return;
+  }
+  var adjustDate = needAdj === '是' ? String($('#cfAdjustDate').val() || '').trim() : '';
+  if (needAdj === '是' && !adjustDate) {
+    Swal.fire({ icon: 'warning', title: '请填写调整日期' });
+    return;
+  }
+  var payload = {
+    processCode: rbmState.activeProcessCode,
+    roundId: rbmState.currentRound.roundId,
+    needAdjust: needAdj,
+    adjustDate: adjustDate,
+    adjustScale: $('#cfAdjustScale').val() || '不调整',
+    reason: String($('#cfReason').val() || '').trim(),
+    managerDirectApprove: $('#cfManagerDirectApprove').prop('checked')
+  };
+  var actor = getRbmActor_();
+  rbmState.submitting = true;
+  rbmShowLoading_('正在提交排程确认...');
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      rbmState.submitting = false;
+      Swal.close();
+      var res = JSON.parse(raw || '{}');
+      if (!res.ok) {
+        Swal.fire({ icon: 'error', title: '提交失败', text: res.error || '未知错误' });
+        return;
+      }
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('confirmModal')).hide();
+      Swal.fire({ icon: 'success', title: '已保存', text: res.message || '排程已更新' })
+        .then(function () { rbmLoadDashboard_(rbmState.activeProcessCode); });
+    })
+    .withFailureHandler(function (err) {
+      rbmState.submitting = false;
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '调用失败', text: String(err && err.message || err) });
+    })
+    .submitRbmScheduleConfirm(actor.id, actor.name, JSON.stringify(payload));
+}
+
+function rbmOpenApprovalModal_(roundId) {
+  var it = rbmFindRoundById_(roundId);
+  if (!it) return;
+  rbmState.currentRound = it;
+  $('#apMachine').text(it.machine + ' / ' + it.roundId);
+  $('#apReasons').text((it.approvalReasons || []).join('、') || '需经理审批');
+  $('#apDates').text((it.d0 || '-') + ' → ' + (it.targetDate || '-'));
+  $('#apScaleDur').text((it.adjustScale || '不调整') + ' / ' + (it.effectiveDuration || it.recommendedDur || '-') + 'h');
+  $('#apSubmittedNote').text(it.cancelNote || '无');
+  $('input[name="apDecision"]').prop('checked', false);
+  $('#apComment').val('');
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('approvalModal')).show();
+}
+
+function rbmSubmitApproval_() {
+  if (rbmState.submitting || !rbmState.currentRound) return;
+  var decision = $('input[name="apDecision"]:checked').val() || '';
+  var comment = String($('#apComment').val() || '').trim();
+  if (!decision) {
+    Swal.fire({ icon: 'warning', title: '请选择批准或驳回' });
+    return;
+  }
+  if (decision === 'reject' && !comment) {
+    Swal.fire({ icon: 'warning', title: '驳回时必须填写审批意见' });
+    return;
+  }
+  var payload = {
+    processCode: rbmState.activeProcessCode,
+    roundId: rbmState.currentRound.roundId,
+    decision: decision,
+    comment: comment
+  };
+  var actor = getRbmActor_();
+  rbmState.submitting = true;
+  rbmShowLoading_('正在提交审批结论...');
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      rbmState.submitting = false;
+      Swal.close();
+      var res = JSON.parse(raw || '{}');
+      if (!res.ok) {
+        Swal.fire({ icon: 'error', title: '审批失败', text: res.error || '未知错误' });
+        return;
+      }
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('approvalModal')).hide();
+      Swal.fire({ icon: 'success', title: '审批已记录', text: res.message || '' })
+        .then(function () { rbmLoadDashboard_(rbmState.activeProcessCode); });
+    })
+    .withFailureHandler(function (err) {
+      rbmState.submitting = false;
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '调用失败', text: String(err && err.message || err) });
+    })
+    .submitRbmManagerDecision(actor.id, actor.name, JSON.stringify(payload));
+}
+
+function rbmOpenCancelModal_(roundId) {
+  var it = rbmFindRoundById_(roundId);
+  if (!it) return;
+  rbmState.currentRound = it;
+  $('#ccMachine').text(it.machine + ' / ' + it.roundId);
+  $('#ccD0').text(it.d0 || '无');
+  $('#ccReason').val('');
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('cancelModal')).show();
+}
+
+function rbmSubmitCancel_() {
+  if (rbmState.submitting || !rbmState.currentRound) return;
+  var reason = String($('#ccReason').val() || '').trim();
+  if (!reason) {
+    Swal.fire({ icon: 'warning', title: '请填写取消原因' });
+    return;
+  }
+  var payload = {
+    processCode: rbmState.activeProcessCode,
+    roundId: rbmState.currentRound.roundId,
+    reason: reason
+  };
+  var actor = getRbmActor_();
+  rbmState.submitting = true;
+  rbmShowLoading_('正在取消本轮保养...');
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      rbmState.submitting = false;
+      Swal.close();
+      var res = JSON.parse(raw || '{}');
+      if (!res.ok) {
+        Swal.fire({ icon: 'error', title: '取消失败', text: res.error || '未知错误' });
+        return;
+      }
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('cancelModal')).hide();
+      Swal.fire({ icon: 'success', title: '已取消本轮', text: res.message || '' })
+        .then(function () { rbmLoadDashboard_(rbmState.activeProcessCode); });
+    })
+    .withFailureHandler(function (err) {
+      rbmState.submitting = false;
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '调用失败', text: String(err && err.message || err) });
+    })
+    .cancelRbmRound(actor.id, actor.name, JSON.stringify(payload));
+}
+
+function rbmOpenActivateModal_(configKey) {
+  var d = rbmFindDeviceByKey_(configKey);
+  if (!d) return;
+  rbmState.currentDevice = d;
+  $('#actMachine').text(d.machine);
+  $('#actConfigKey').text(d.configKey);
+  $('#actMeta').text(d.workshop + ' / ' + d.level + ' / ' + d.strategyType);
+  var today = new Date();
+  var yyyy = today.getFullYear();
+  var mm = String(today.getMonth() + 1).padStart(2, '0');
+  var dd = String(today.getDate()).padStart(2, '0');
+  $('#actDate').val(yyyy + '-' + mm + '-' + dd);
+  $('#actShift').val('2');
+  $('#actNote').val('');
+  rbmUpdateActivatePreview_();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('activateModal')).show();
+}
+
+function rbmUpdateActivatePreview_() {
+  var dt = $('#actDate').val() || '';
+  var sh = $('#actShift').val() || '';
+  $('#actPreview').text((dt && sh) ? (dt + '_' + sh) : '-');
+}
+
+function rbmSubmitActivate_() {
+  if (rbmState.submitting || !rbmState.currentDevice) return;
+  var dt = String($('#actDate').val() || '').trim();
+  var sh = String($('#actShift').val() || '').trim();
+  if (!dt || !sh) {
+    Swal.fire({ icon: 'warning', title: '请选择投产起始日期和班次' });
+    return;
+  }
+  var payload = {
+    processCode: rbmState.activeProcessCode,
+    configKey: rbmState.currentDevice.configKey,
+    baseDateShift: dt + '_' + sh,
+    note: String($('#actNote').val() || '').trim()
+  };
+  var actor = getRbmActor_();
+  rbmState.submitting = true;
+  rbmShowLoading_('正在启用设备...');
+  google.script.run
+    .withSuccessHandler(function (raw) {
+      rbmState.submitting = false;
+      Swal.close();
+      var res = JSON.parse(raw || '{}');
+      if (!res.ok) {
+        Swal.fire({ icon: 'error', title: '启用失败', text: res.error || '未知错误' });
+        return;
+      }
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('activateModal')).hide();
+      Swal.fire({ icon: 'success', title: '已投产启用', text: res.message || '' })
+        .then(function () { rbmLoadDashboard_(rbmState.activeProcessCode); });
+    })
+    .withFailureHandler(function (err) {
+      rbmState.submitting = false;
+      Swal.close();
+      Swal.fire({ icon: 'error', title: '调用失败', text: String(err && err.message || err) });
+    })
+    .activateRbmMachine(actor.id, actor.name, JSON.stringify(payload));
+}
+
+function rbmTriggerManualSync_() {
+  if (!rbmState.data || rbmState.data.shadowMode) {
+    Swal.fire({ icon: 'info', title: '当前为影子试跑模式', text: 'WRITE_TO_PMPLAN ≠ TRUE，禁止写入 PmPlan 主计划。' });
+    return;
+  }
+  Swal.fire({
+    icon: 'question',
+    title: '确认立即同步至 PmPlan？',
+    text: '将把已确认且通过审批的保养项写入 PmPlan（TB1 INJ / TB2 INJ），并按同日期同机台合并去重。',
+    showCancelButton: true,
+    confirmButtonColor: '#E60012',
+    confirmButtonText: '确认同步',
+    cancelButtonText: '取消'
+  }).then(function (r) {
+    if (!r.isConfirmed) return;
+    var actor = getRbmActor_();
+    rbmShowLoading_('正在同步至 PmPlan...');
+    google.script.run
+      .withSuccessHandler(function (raw) {
+        Swal.close();
+        var res = JSON.parse(raw || '{}');
+        if (!res.ok) {
+          Swal.fire({ icon: 'error', title: '同步未执行', text: res.error || '未知错误' });
+          return;
+        }
+        Swal.fire({ icon: 'success', title: '同步完成', text: res.message || '' })
+          .then(function () { rbmLoadDashboard_(rbmState.activeProcessCode); });
+      })
+      .withFailureHandler(function (err) {
+        Swal.close();
+        Swal.fire({ icon: 'error', title: '同步失败', text: String(err && err.message || err) });
+      })
+      .triggerRbmManualPmPlanSync(actor.id, actor.name, rbmState.activeProcessCode);
+  });
+}
+
+// ==================== 事件绑定 ====================
+
+$(function () {
+  $('#btnRbmRefresh').on('click', function () { rbmLoadDashboard_(rbmState.activeProcessCode); });
+  $('#btnRbmBackNav, #btnDeniedBack').on('click', rbmGoBackNav_);
+  $('#btnRbmManualSync').on('click', rbmTriggerManualSync_);
+  $('#rbmProcessSelect').on('change', function () {
+    rbmLoadDashboard_($(this).val());
+  });
+
+  // KPI 点击跳转
+  $('#kpiCardPending').on('click', function () {
+    $('#fPendingAlert').val('ALL');
+    rbmRenderPendingTable_();
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-pending-btn')).show();
+  });
+  $('#kpiCardOverdue').on('click', function () {
+    $('#fPendingAlert').val('D30');
+    rbmRenderPendingTable_();
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-pending-btn')).show();
+  });
+  $('#kpiCardApproval').on('click', function () {
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-approval-btn')).show();
+  });
+  $('#kpiCardFull').on('click', function () {
+    $('#fStatusDev').val('IN_USE');
+    $('#fStatusHitFull').prop('checked', true);
+    rbmRenderStatusTable_();
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-status-btn')).show();
+  });
+
+  // 筛选监听
+  $('#fPendingWs, #fPendingLevel, #fPendingAlert').on('change', rbmRenderPendingTable_);
+  $('#fPendingSearch').on('input', rbmRenderPendingTable_);
+  $('#fHistStatus, #fHistWs, #fHistLevel').on('change', rbmRenderHistoryTable_);
+  $('#fHistSearch').on('input', rbmRenderHistoryTable_);
+  $('#fStatusDev, #fStatusWs, #fStatusLevel, #fStatusHitFull').on('change', rbmRenderStatusTable_);
+  $('#fStatusSearch').on('input', rbmRenderStatusTable_);
+
+  // 表格事件委托
+  $(document).on('click', '.btn-toggle-pending', function () {
+    var rid = $(this).data('rid');
+    rbmState.expandedPending[rid] = !rbmState.expandedPending[rid];
+    rbmRenderPendingTable_();
+  });
+  $(document).on('click', '.btn-toggle-hist', function () {
+    var rid = $(this).data('rid');
+    rbmState.expandedHistory[rid] = !rbmState.expandedHistory[rid];
+    rbmRenderHistoryTable_();
+  });
+  $(document).on('click', '.btn-open-confirm', function () {
+    rbmOpenConfirmModal_(String($(this).data('rid')));
+  });
+  $(document).on('click', '.btn-open-approval', function () {
+    rbmOpenApprovalModal_(String($(this).data('rid')));
+  });
+  $(document).on('click', '.btn-open-cancel', function () {
+    rbmOpenCancelModal_(String($(this).data('rid')));
+  });
+  $(document).on('click', '.btn-open-activate', function () {
+    rbmOpenActivateModal_(String($(this).data('ck')));
+  });
+
+  // 弹窗联动与提交
+  $('input[name="cfNeedAdjust"], #cfAdjustDate, #cfAdjustScale').on('change input', rbmUpdateConfirmLivePreview_);
+  $('#btnSubmitConfirm').on('click', rbmSubmitConfirm_);
+  $('#btnSubmitApproval').on('click', rbmSubmitApproval_);
+  $('#btnSubmitCancel').on('click', rbmSubmitCancel_);
+  $('#actDate, #actShift').on('change input', rbmUpdateActivatePreview_);
+  $('#btnSubmitActivate').on('click', rbmSubmitActivate_);
+
+  var initActor = getRbmActor_();
+  rbmLoadDashboard_(initActor.process === 'INJ' || initActor.process === 'IM' ? 'INJ' : '');
+});
+</script>

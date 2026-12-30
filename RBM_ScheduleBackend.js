@@ -1,0 +1,1719 @@
+// ============================================================================
+//  RBM 保养排程与审批后端 / RBM Schedule & Approval Backend
+//  所有全局常量与辅助函数均使用 RBM_WEB_ / rbmWeb 前缀，避免与 Code.js 冲突。
+//  纯函数通过底部 module.exports 导出供 Node 单元测试使用。
+// ============================================================================
+
+var RBM_WEB_USERID_SS_ID = '1F7G3WOY5xM4fEYZ1s5RKulY4kJhqCZ9HefthmiVkraM';
+var RBM_WEB_USERID_SHEET_NAME = 'userID';
+
+// 支持多工序扩展：后续 TF/PK 接入时仅需在此登记对应 V2 表 ID
+var RBM_WEB_PROCESS_SHEETS = {
+  INJ: {
+    code: 'INJ',
+    label: '注塑 / IM',
+    ssId: '1e4SsQqnGEeJNsrbTMc1QO0pCqmz5sIMuZmmeM-JiD0I'
+  }
+};
+
+var RBM_WEB_SHEETS = {
+  DEVICES: '设备对象配置',
+  STATUS: 'RBM实时状态',
+  LEDGER: '提醒与排程台账',
+  CONFIG: '系统与邮件配置',
+  LOG: '运行日志'
+};
+
+var RBM_WEB_LEDGER_HEADERS = [
+  '轮次ID', '配置键', '行角色', '机台/资产号', '配套对象号', '轮次',
+  '保养层级', '策略机型', '推荐保养时长', '调整大小轮', '执行保养时长',
+  '设备类型1', '设备类型2', '自动化类型', '触发日期', '触发原因',
+  '原始应保养日D0', '计划PM日(3周后)', '是否需调整', '调整日期',
+  '累计延期天数', '审批人及原因(超30天/连续小轮)', '轮次状态', '是否逾期',
+  '逾期天数', '预警等级', '动态提醒标记', '实际完工日期', '主计划同步状态',
+  '取消/处理备注'
+];
+
+var RBM_WEB_ACTIVE_STATUSES = ['待确认', '已排程'];
+var RBM_WEB_VALID_ADJUST_SCALES = ['', '不调整', '改大轮', '改小轮'];
+var RBM_WEB_PENDING_APPROVAL_TAG = '待经理审批';
+
+// ==================== 纯辅助函数 ====================
+
+function rbmWebPad2_(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+
+function rbmWebIsTrueFlag_(val) {
+  return String(val || '').trim().toUpperCase() === 'TRUE';
+}
+
+function rbmWebParseJsonSafe_(str, fallback) {
+  try {
+    var parsed = JSON.parse(String(str || ''));
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function rbmWebParseYmd_(val) {
+  if (!val) return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    if (typeof Utilities !== 'undefined' && Utilities.formatDate) {
+      return Utilities.formatDate(val, 'Asia/Shanghai', 'yyyy-MM-dd');
+    }
+    return val.getFullYear() + '-' + rbmWebPad2_(val.getMonth() + 1) + '-' + rbmWebPad2_(val.getDate());
+  }
+  var s = String(val).trim();
+  if (!s) return '';
+  var m = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (m) {
+    return m[1] + '-' + rbmWebPad2_(Number(m[2])) + '-' + rbmWebPad2_(Number(m[3]));
+  }
+  var mUs = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (mUs) {
+    return mUs[3] + '-' + rbmWebPad2_(Number(mUs[1])) + '-' + rbmWebPad2_(Number(mUs[2]));
+  }
+  var m8 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (m8) {
+    return m8[1] + '-' + m8[2] + '-' + m8[3];
+  }
+  return '';
+}
+
+function rbmWebYmdToUtc_(ymd) {
+  var norm = rbmWebParseYmd_(ymd);
+  if (!norm) return null;
+  var p = norm.split('-');
+  return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])));
+}
+
+function rbmWebDiffDays_(ymdA, ymdB) {
+  var a = rbmWebYmdToUtc_(ymdA);
+  var b = rbmWebYmdToUtc_(ymdB);
+  if (!a || !b) return null;
+  return Math.round((a.getTime() - b.getTime()) / 86400000);
+}
+
+function rbmWebNowStr_() {
+  if (typeof Utilities !== 'undefined' && Utilities.formatDate) {
+    return Utilities.formatDate(new Date(), 'Asia/Shanghai', 'yyyy-MM-dd HH:mm:ss');
+  }
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function rbmWebTodayYmd_() {
+  return rbmWebParseYmd_(new Date());
+}
+
+function rbmWebCalcWeekNum_(ymd) {
+  var dt = rbmWebYmdToUtc_(ymd);
+  if (!dt) return '';
+  var day = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + (4 - day));
+  var yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  var week = Math.ceil((((dt.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return week > 0 ? ('WK' + rbmWebPad2_(week)) : '';
+}
+
+function rbmWebGetWorkshop_(wcOrRoundId) {
+  var s = String(wcOrRoundId || '').trim();
+  var flag = s.substring(1, 2);
+  if (flag === '0' || flag === '1') return 'TB1';
+  if (flag === '2') return 'TB2';
+  return '';
+}
+
+function rbmWebHeaderMap_(headers) {
+  var map = {};
+  for (var i = 0; i < (headers || []).length; i++) {
+    var k = String(headers[i] || '').trim();
+    if (k && map[k] === undefined) map[k] = i;
+  }
+  return map;
+}
+
+function rbmWebAppendTag_(existing, tag) {
+  var cur = String(existing || '').trim();
+  if (!tag) return cur;
+  var parts = cur ? cur.split(';').map(function (s) { return s.trim(); }).filter(Boolean) : [];
+  if (parts.indexOf(tag) === -1) parts.push(tag);
+  return parts.join('; ');
+}
+
+function rbmWebRemoveTags_(existing, tagsToRemove) {
+  var removeSet = {};
+  for (var i = 0; i < (tagsToRemove || []).length; i++) {
+    removeSet[tagsToRemove[i]] = true;
+  }
+  var cur = String(existing || '').trim();
+  if (!cur) return '';
+  return cur.split(';')
+    .map(function (s) { return s.trim(); })
+    .filter(function (s) { return s && !removeSet[s]; })
+    .join('; ');
+}
+
+// ==================== 大小轮与保养时长规则（与 RBM_Engine_V2 保持一致） ====================
+
+function rbmWebResolveRoundDur_(configItem, targetRound) {
+  var durRaw = String((configItem && configItem.durConfig) || '').trim();
+  var oeRaw = String((configItem && configItem.oddEvenConfig) || '').trim();
+  var durParsed = rbmWebParseJsonSafe_(durRaw, null);
+  var oeParsed = rbmWebParseJsonSafe_(oeRaw, null);
+  if (Array.isArray(durParsed) && Array.isArray(oeParsed) && durParsed.length === oeParsed.length) {
+    var oddEven = (Number(targetRound) % 2 === 0) ? 2 : 1;
+    var idx = oeParsed.indexOf(oddEven);
+    if (idx !== -1) return Number(durParsed[idx]) || 8;
+    return Number(durParsed[0]) || 8;
+  }
+  var num = Number(durRaw);
+  return !isNaN(num) && num > 0 ? num : 8;
+}
+
+function rbmWebGetMajorMinor_(configItem) {
+  var durRaw = String((configItem && configItem.durConfig) || '').trim();
+  var durParsed = rbmWebParseJsonSafe_(durRaw, null);
+  if (Array.isArray(durParsed) && durParsed.length === 2) {
+    var a = Number(durParsed[0]);
+    var b = Number(durParsed[1]);
+    if (!isNaN(a) && !isNaN(b) && a > 0 && b > 0 && a !== b) {
+      return {
+        hasAlternating: true,
+        majorDur: Math.max(a, b),
+        minorDur: Math.min(a, b)
+      };
+    }
+  }
+  return {
+    hasAlternating: false,
+    fixedDur: rbmWebResolveRoundDur_(configItem || {}, 1)
+  };
+}
+
+function rbmWebIsDurationMajor_(configItem, duration) {
+  if (!configItem || configItem.level === '月保') return false;
+  var mt = configItem.strategyType;
+  var dur = Number(duration || 0);
+  if (mt === 'FCS & ENG') return dur >= 56;
+  if (mt === '3AX') return dur >= 32;
+  if (mt === 'HIM Auto' || mt === 'HIM W Servo' || mt === 'HIM/VIM') return true;
+  return false;
+}
+
+function rbmWebInferFallbackScaleConfig_(hostRow) {
+  var st = String((hostRow && hostRow.strategyType) || '').trim();
+  if (st === 'FCS & ENG') {
+    return { level: hostRow.level || '常规保养', strategyType: st, durConfig: '[80,32]' };
+  }
+  if (st === '3AX') {
+    return { level: hostRow.level || '常规保养', strategyType: st, durConfig: '[8,32]' };
+  }
+  return { level: (hostRow && hostRow.level) || '常规保养', strategyType: st, durConfig: String((hostRow && hostRow.duration) || '') };
+}
+
+function rbmWebResolveEffectiveDur_(configItem, recommendedDur, adjustScale) {
+  var adj = String(adjustScale || '').trim();
+  var mm = rbmWebGetMajorMinor_(configItem);
+  var rec = Number(recommendedDur || 0);
+  if (!mm.hasAlternating) {
+    return {
+      duration: rec > 0 ? rec : mm.fixedDur,
+      ignored: (adj === '改大轮' || adj === '改小轮'),
+      changed: false
+    };
+  }
+  if (adj === '改大轮') {
+    return { duration: mm.majorDur, ignored: false, changed: mm.majorDur !== rec };
+  }
+  if (adj === '改小轮') {
+    return { duration: mm.minorDur, ignored: false, changed: mm.minorDur !== rec };
+  }
+  return { duration: rec > 0 ? rec : mm.minorDur, ignored: false, changed: false };
+}
+
+function rbmWebNeedsMinorRepeatApproval_(configItem, hostRow, completedHostsDesc) {
+  if (!rbmWebGetMajorMinor_(configItem).hasAlternating) return false;
+  if (String((hostRow && hostRow.adjustScale) || '').trim() !== '改小轮') return false;
+  var execDur = Number((hostRow && (hostRow.effectiveDuration || hostRow.duration)) || 0);
+  if (rbmWebIsDurationMajor_(configItem, execDur)) return false;
+  if (!completedHostsDesc || completedHostsDesc.length === 0) return false;
+
+  var prev0 = completedHostsDesc[0];
+  if (String(prev0.adjustScale || '').trim() === '改小轮') return true;
+  if (completedHostsDesc.length >= 2) {
+    var prev1 = completedHostsDesc[1];
+    var d0 = Number(prev0.effectiveDuration || prev0.duration || 0);
+    var d1 = Number(prev1.effectiveDuration || prev1.duration || 0);
+    if (!rbmWebIsDurationMajor_(configItem, d0) && !rbmWebIsDurationMajor_(configItem, d1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function rbmWebHasConsecutiveSmallRisk_(configItem, completedHostsDesc) {
+  if (!rbmWebGetMajorMinor_(configItem).hasAlternating) return false;
+  var mm = rbmWebGetMajorMinor_(configItem);
+  return rbmWebNeedsMinorRepeatApproval_(
+    configItem,
+    { adjustScale: '改小轮', effectiveDuration: mm.minorDur, duration: mm.minorDur },
+    completedHostsDesc || []
+  );
+}
+
+// ==================== 主计划合并去重工具 ====================
+
+function rbmWebMergeEquipmentTypes_(oldTypesArr, newTypesArr) {
+  var combined = (oldTypesArr || []).concat(newTypesArr || []);
+  var seen = {};
+  var uniq = [];
+  for (var i = 0; i < combined.length; i++) {
+    var s = String(combined[i] || '').trim();
+    if (s && s.toUpperCase() !== 'NA' && s.toUpperCase() !== 'NULL' && !seen[s]) {
+      seen[s] = true;
+      uniq.push(s);
+    }
+  }
+  if (uniq.length === 0) return ['NA', 'NA', 'NA'];
+  if (uniq.length === 1) return [uniq[0], 'NA', 'NA'];
+  if (uniq.length === 2) return [uniq[0], uniq[1], 'NA'];
+  if (uniq.length === 3) return [uniq[0], uniq[1], uniq[2]];
+  return [uniq[0], uniq[1], uniq.slice(2).join(' ')];
+}
+
+function rbmWebMergeSelectedMachines_(oldVal, newVal) {
+  var combined = String(oldVal || '').split('/').concat(String(newVal || '').split('/'));
+  var seen = {};
+  var uniq = [];
+  for (var i = 0; i < combined.length; i++) {
+    var s = String(combined[i] || '').trim();
+    if (s && !seen[s]) {
+      seen[s] = true;
+      uniq.push(s);
+    }
+  }
+  return uniq.join('/');
+}
+
+// ==================== 权限解析（严格基于 UserID 表） ====================
+
+/**
+ * 解析 EDS 用户对 RBM 模块的访问权限与角色。
+ * 规则：
+ *   1) 严格按第1行==='EDS' && 第2行==='工序' 定位 EDS 工序列（防止与其它工序列混淆）；
+ *   2) 严格按第2行==='RBM提醒角色' 定位角色列；
+ *   3) 绝不读取密码列（C列）；
+ *   4) 若传入非空 edsId 或 edsName，仅按 edsId / edsName 匹配（未命中或无角色直接拒绝，绝不回退共享浏览器邮箱）；
+ *      仅当 edsId 与 edsName 均为空时才回退 sessionEmail。
+ */
+function rbmWebResolveUserAccess_(userIdRows, edsId, edsName, sessionEmail, processCode) {
+  var denied = function (msg, nameStr) {
+    return {
+      allowed: false,
+      sapId: String(edsId || '').trim(),
+      name: String(nameStr || edsName || '').trim(),
+      email: '',
+      role: '',
+      processTokens: [],
+      allowedProcesses: [],
+      activeProcess: '',
+      isPlanner: false,
+      isEngineer: false,
+      isManager: false,
+      isMoldCc: false,
+      canConfirm: false,
+      canApprove: false,
+      canCancel: false,
+      canActivate: false,
+      canSync: false,
+      error: msg || '当前账号未配置 RBM 角色权限，请联系管理员在 UserID 表「RBM提醒角色」列配置'
+    };
+  };
+
+  if (!userIdRows || userIdRows.length <= 2) {
+    return denied('UserID 表数据为空或无法读取');
+  }
+
+  var h1 = userIdRows[0] || [];
+  var h2 = userIdRows[1] || [];
+  var idIdx = -1;
+  var nameIdx = -1;
+  var emailIdx = -1;
+  var edsProcIdx = -1;
+  var roleIdx = -1;
+
+  for (var c = 0; c < Math.max(h1.length, h2.length); c++) {
+    var g = String(h1[c] || '').trim();
+    var f = String(h2[c] || '').trim();
+    if (idIdx === -1 && (f === 'SAPID' || f === 'SAP ID' || f === 'ID' || f === '工号')) idIdx = c;
+    if (nameIdx === -1 && (f === 'NAME' || f === 'Name' || f === '姓名')) nameIdx = c;
+    if (emailIdx === -1 && f === 'GMail') emailIdx = c;
+    if (edsProcIdx === -1 && g === 'EDS' && f === '工序') edsProcIdx = c;
+    if (roleIdx === -1 && f === 'RBM提醒角色') roleIdx = c;
+  }
+  if (idIdx === -1) idIdx = 0;
+  if (nameIdx === -1) nameIdx = 1;
+  if (emailIdx === -1) emailIdx = 9;
+  if (edsProcIdx === -1) edsProcIdx = 14;
+  if (roleIdx === -1) {
+    return denied('UserID 表缺少「RBM提醒角色」列');
+  }
+
+  var idNorm = String(edsId || '').trim();
+  var nameNorm = String(edsName || '').trim().toLowerCase();
+  var emailNorm = String(sessionEmail || '').trim().toLowerCase();
+
+  var matchedRow = null;
+  if (idNorm || nameNorm) {
+    // 优先级：先精确匹配工号，再按姓名匹配；未命中绝不回退 sessionEmail
+    if (idNorm) {
+      for (var i = 2; i < userIdRows.length; i++) {
+        var rId = String((userIdRows[i] || [])[idIdx] || '').trim();
+        if (rId && rId === idNorm) {
+          matchedRow = userIdRows[i];
+          break;
+        }
+      }
+    }
+    if (!matchedRow && nameNorm) {
+      for (var j = 2; j < userIdRows.length; j++) {
+        var rName = String((userIdRows[j] || [])[nameIdx] || '').trim().toLowerCase();
+        if (rName && rName === nameNorm) {
+          matchedRow = userIdRows[j];
+          break;
+        }
+      }
+    }
+    if (!matchedRow) {
+      return denied('当前 EDS 登录账号（' + (idNorm || edsName) + '）未在 UserID 表命中，无权访问 RBM 排程模块');
+    }
+  } else if (emailNorm) {
+    for (var k = 2; k < userIdRows.length; k++) {
+      var rEmail = String((userIdRows[k] || [])[emailIdx] || '').trim().toLowerCase();
+      if (rEmail && rEmail === emailNorm) {
+        matchedRow = userIdRows[k];
+        break;
+      }
+    }
+    if (!matchedRow) {
+      return denied('当前浏览器邮箱（' + emailNorm + '）未在 UserID 表命中，请先从 EDS 登录进入');
+    }
+  } else {
+    return denied('未识别到登录信息，请先从 EDS 登录进入');
+  }
+
+  var role = String(matchedRow[roleIdx] || '').trim();
+  var sapId = String(matchedRow[idIdx] || '').trim();
+  var name = String(matchedRow[nameIdx] || '').trim();
+  var email = String(matchedRow[emailIdx] || '').trim();
+  if (!role) {
+    return denied('账号 ' + (name || sapId) + ' 未配置「RBM提醒角色」，无权访问 RBM 排程模块', name);
+  }
+
+  var procRaw = String(matchedRow[edsProcIdx] || '').trim().toUpperCase();
+  var procTokens = procRaw.split(/[,，\/]/).map(function (s) { return s.trim(); }).filter(Boolean);
+  var allProcKeys = Object.keys(RBM_WEB_PROCESS_SHEETS);
+  var allowedProcesses = [];
+  for (var p = 0; p < allProcKeys.length; p++) {
+    var pk = allProcKeys[p];
+    if (procTokens.indexOf('ALL') !== -1 || procTokens.indexOf(pk) !== -1) {
+      allowedProcesses.push({
+        code: pk,
+        label: RBM_WEB_PROCESS_SHEETS[pk].label
+      });
+    }
+  }
+
+  if (allowedProcesses.length === 0) {
+    return denied('账号 ' + (name || sapId) + ' 所属 EDS 工序（' + (procRaw || '空') + '）暂未开通 RBM 排程模块', name);
+  }
+
+  var reqProc = String(processCode || '').trim().toUpperCase();
+  var allowedCodes = allowedProcesses.map(function (x) { return x.code; });
+  var activeProcess = allowedCodes[0];
+  if (reqProc) {
+    if (allowedCodes.indexOf(reqProc) === -1) {
+      return denied('当前账号无权访问工序 ' + reqProc + ' 的 RBM 数据', name);
+    }
+    activeProcess = reqProc;
+  }
+
+  var isPlanner = role === '计划员';
+  var isEngineer = role === '工程师';
+  var isManager = role === '经理';
+  var isMoldCc = role === '模具抄送';
+
+  return {
+    allowed: true,
+    sapId: sapId,
+    name: name,
+    email: email,
+    role: role,
+    processTokens: procTokens,
+    allowedProcesses: allowedProcesses,
+    activeProcess: activeProcess,
+    isPlanner: isPlanner,
+    isEngineer: isEngineer,
+    isManager: isManager,
+    isMoldCc: isMoldCc,
+    canConfirm: isPlanner || isManager,
+    canApprove: isManager,
+    canCancel: isPlanner || isManager,
+    canActivate: isPlanner || isEngineer || isManager,
+    canSync: isPlanner || isManager,
+    error: ''
+  };
+}
+
+// ==================== Sheet 解析与序列化 ====================
+
+function rbmWebParseDevices_(values) {
+  if (!values || values.length <= 1) return [];
+  var h = rbmWebHeaderMap_(values[0]);
+  var baseIdx = h['计时基准日期班次'] !== undefined ? h['计时基准日期班次'] : h['初始化基准日期班次'];
+  var out = [];
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    if (!r || !String(r[h['配置键']] || '').trim()) continue;
+    out.push({
+      rowNum: i + 1,
+      configKey: String(r[h['配置键']] || '').trim(),
+      machine: String(r[h['机台号']] || '').trim(),
+      workshop: String(r[h['车间']] || '').trim(),
+      level: String(r[h['保养层级']] || '').trim(),
+      strategyType: String(r[h['策略机型']] || '').trim(),
+      status: String(r[h['设备状态']] || '在用').trim(),
+      remInterval: Number(r[h['提醒间隔(h)']] || 0),
+      fullInterval: Number(r[h['完整保养间隔(h)']] || 0),
+      mandMonths: Number(r[h['强制保养月数']] || 0),
+      durConfig: String(r[h['保养时长配置']] || '').trim(),
+      oddEvenConfig: String(r[h['奇偶配置']] || '').trim(),
+      bigObjects: String(r[h['大轮校验对象']] || '').trim(),
+      smallObjects: String(r[h['小轮校验对象']] || '').trim(),
+      initBaseDateShift: baseIdx !== undefined ? String(r[baseIdx] || '').trim() : '',
+      note: String(r[h['备注']] || '').trim(),
+      baseRoundNo: h['历史已完轮次'] !== undefined ? Number(r[h['历史已完轮次']] || 0) : 0
+    });
+  }
+  return out;
+}
+
+function rbmWebParseStatus_(values) {
+  if (!values || values.length <= 1) return [];
+  var h = rbmWebHeaderMap_(values[0]);
+  var out = [];
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    if (!r || !String(r[h['配置键']] || '').trim()) continue;
+    out.push({
+      configKey: String(r[h['配置键']] || '').trim(),
+      machine: String(r[h['机台号']] || '').trim(),
+      workshop: String(r[h['车间']] || '').trim(),
+      level: String(r[h['保养层级']] || '').trim(),
+      strategyType: String(r[h['策略机型']] || '').trim(),
+      lastDoneDateShift: String(r[h['上次有效完工日期班次']] || '').trim(),
+      completionSource: String(r[h['完工来源']] || '').trim(),
+      cumHours: r[h['累计运行小时']] === '' ? '' : Number(r[h['累计运行小时']] || 0),
+      remInterval: Number(r[h['提醒间隔(h)']] || 0),
+      fullInterval: Number(r[h['完整保养间隔(h)']] || 0),
+      hitFullInterval: String(r[h['是否跑满完整间隔']] || '否').trim(),
+      mandatoryDue: rbmWebParseYmd_(r[h['强制到期日']]),
+      daysToMandatory: r[h['距强制到期天数']] === '' ? '' : Number(r[h['距强制到期天数']]),
+      currentRound: r[h['当前轮次']] === '' ? '' : String(r[h['当前轮次']] || '').trim(),
+      roundStatus: String(r[h['轮次状态']] || '').trim(),
+      d0: rbmWebParseYmd_(r[h['原始应保养日D0']]),
+      overdueDays: r[h['逾期天数']] === '' ? 0 : Number(r[h['逾期天数']] || 0),
+      alertLevel: String(r[h['预警等级']] || '').trim(),
+      anomalyNote: String(r[h['异常提示']] || '').trim()
+    });
+  }
+  return out;
+}
+
+function rbmWebParseLedger_(values) {
+  if (!values || values.length <= 1) return [];
+  var h = rbmWebHeaderMap_(values[0]);
+  var recIdx = h['推荐保养时长'] !== undefined ? h['推荐保养时长'] : h['保养时长'];
+  var adjIdx = h['调整大小轮'];
+  var effIdx = h['执行保养时长'];
+  var appIdx = h['审批人及原因(超30天/连续小轮)'] !== undefined ? h['审批人及原因(超30天/连续小轮)'] : h['超30天审批人及原因'];
+  var out = [];
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    if (!r || !String(r[h['轮次ID']] || '').trim()) continue;
+    var recVal = recIdx !== undefined ? r[recIdx] : '';
+    var effVal = effIdx !== undefined ? r[effIdx] : '';
+    out.push({
+      rowIndex: i - 1,
+      sheetRow: i + 1,
+      roundId: String(r[h['轮次ID']] || '').trim(),
+      configKey: String(r[h['配置键']] || '').trim(),
+      rowRole: String(r[h['行角色']] || '').trim(),
+      assetNo: String(r[h['机台/资产号']] || '').trim(),
+      auxObjNo: String(r[h['配套对象号']] || '').trim(),
+      roundNo: Number(r[h['轮次']] || 0),
+      level: String(r[h['保养层级']] || '').trim(),
+      strategyType: String(r[h['策略机型']] || '').trim(),
+      duration: recVal === '' ? '' : Number(recVal),
+      adjustScale: adjIdx !== undefined ? String(r[adjIdx] || '').trim() : '',
+      effectiveDuration: effVal !== '' && effVal !== undefined ? Number(effVal) : (recVal === '' ? '' : Number(recVal)),
+      type1: String(r[h['设备类型1']] || '').trim(),
+      type2: String(r[h['设备类型2']] || '').trim(),
+      autoType: String(r[h['自动化类型']] || '').trim(),
+      triggerDate: rbmWebParseYmd_(r[h['触发日期']]),
+      triggerReason: String(r[h['触发原因']] || '').trim(),
+      d0: rbmWebParseYmd_(r[h['原始应保养日D0']]),
+      planDate: rbmWebParseYmd_(r[h['计划PM日(3周后)']]),
+      needAdjust: String(r[h['是否需调整']] || '').trim(),
+      adjustDate: rbmWebParseYmd_(r[h['调整日期']]),
+      cumDelayDays: r[h['累计延期天数']] === '' || r[h['累计延期天数']] === undefined ? '' : Number(r[h['累计延期天数']]),
+      approvalNote: appIdx !== undefined ? String(r[appIdx] || '').trim() : '',
+      status: String(r[h['轮次状态']] || '待确认').trim(),
+      isOverdue: String(r[h['是否逾期']] || '否').trim(),
+      overdueDays: Number(r[h['逾期天数']] || 0),
+      alertLevel: String(r[h['预警等级']] || '').trim(),
+      dynamicFlag: String(r[h['动态提醒标记']] || '').trim(),
+      actualDoneDate: rbmWebParseYmd_(r[h['实际完工日期']]),
+      syncStatus: String(r[h['主计划同步状态']] || '').trim(),
+      cancelNote: String(r[h['取消/处理备注']] || '').trim()
+    });
+  }
+  return out;
+}
+
+function rbmWebLedgerObjToArray_(r) {
+  return [
+    r.roundId, r.configKey, r.rowRole, r.assetNo, r.auxObjNo, r.roundNo,
+    r.level, r.strategyType, r.duration, r.adjustScale || '',
+    (r.effectiveDuration !== undefined && r.effectiveDuration !== '') ? r.effectiveDuration : r.duration,
+    r.type1, r.type2, r.autoType,
+    r.triggerDate, r.triggerReason, r.d0, r.planDate, r.needAdjust || '',
+    r.adjustDate || '', r.cumDelayDays === undefined || r.cumDelayDays === null ? '' : r.cumDelayDays,
+    r.approvalNote || '', r.status, r.isOverdue || '否',
+    r.overdueDays === undefined || r.overdueDays === null ? 0 : r.overdueDays,
+    r.alertLevel || '', r.dynamicFlag || '', r.actualDoneDate || '',
+    r.syncStatus || '', r.cancelNote || ''
+  ];
+}
+
+function rbmWebReadConfigMap_(values) {
+  var cfg = {};
+  if (!values || values.length <= 1) return cfg;
+  var h = rbmWebHeaderMap_(values[0]);
+  var kIdx = h['配置键'];
+  var vIdx = h['配置值'];
+  if (kIdx === undefined || vIdx === undefined) return cfg;
+  for (var i = 1; i < values.length; i++) {
+    var k = String(values[i][kIdx] || '').trim();
+    if (k) cfg[k] = String(values[i][vIdx] || '').trim();
+  }
+  return cfg;
+}
+
+// ==================== 仪表盘数据聚合（纯函数） ====================
+
+function rbmWebBuildDashboardModel_(params) {
+  var devices = params.devices || [];
+  var statusRows = params.statusRows || [];
+  var ledgerRows = params.ledgerRows || [];
+  var cfg = params.cfg || {};
+  var lastRun = params.lastRun || null;
+  var delayLimit = Number(cfg.DELAY_APPROVAL_DAYS || 30);
+  var shadowMode = !rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN);
+  var mailTestMode = String(cfg.MAIL_TEST_MODE || '').trim().toUpperCase() !== 'FALSE';
+
+  var configsMap = {};
+  var uncommissionedCount = 0;
+  for (var d = 0; d < devices.length; d++) {
+    configsMap[devices[d].configKey] = devices[d];
+    if (devices[d].status === '未投产') uncommissionedCount++;
+  }
+
+  var completedByConfig = {};
+  var groupsMap = {};
+  var groupsOrder = [];
+  for (var i = 0; i < ledgerRows.length; i++) {
+    var r = ledgerRows[i];
+    if (r.rowRole === '主机' && r.status === '已完工') {
+      if (!completedByConfig[r.configKey]) completedByConfig[r.configKey] = [];
+      completedByConfig[r.configKey].push(r);
+    }
+    if (!groupsMap[r.roundId]) {
+      groupsMap[r.roundId] = { host: null, rows: [] };
+      groupsOrder.push(r.roundId);
+    }
+    groupsMap[r.roundId].rows.push(r);
+    if (r.rowRole === '主机') groupsMap[r.roundId].host = r;
+  }
+
+  Object.keys(completedByConfig).forEach(function (ck) {
+    completedByConfig[ck].sort(function (a, b) { return Number(b.roundNo) - Number(a.roundNo); });
+  });
+
+  var pendingRounds = [];
+  var approvalRounds = [];
+  var historyRounds = [];
+  var severeOverdueCount = 0;
+  var pendingSevereCount = 0;
+  var scheduledSevereCount = 0;
+  var scheduledCount = 0;
+  var completedCount = 0;
+  var cancelledCount = 0;
+
+  for (var g = 0; g < groupsOrder.length; g++) {
+    var rid = groupsOrder[g];
+    var grp = groupsMap[rid];
+    var host = grp.host || grp.rows[0];
+    if (!host) continue;
+
+    var conf = configsMap[host.configKey] || null;
+    var effConf = conf || rbmWebInferFallbackScaleConfig_(host);
+    var mm = rbmWebGetMajorMinor_(effConf);
+    var effRes = rbmWebResolveEffectiveDur_(effConf, host.duration, host.adjustScale);
+    var completedDesc = (completedByConfig[host.configKey] || []).filter(function (cr) {
+      return cr.roundId !== host.roundId && Number(cr.roundNo) < Number(host.roundNo);
+    });
+    var consecutiveSmallRisk = rbmWebHasConsecutiveSmallRisk_(effConf, completedDesc);
+    var targetDate = host.needAdjust === '否' ? host.planDate : (host.needAdjust === '是' ? host.adjustDate : '');
+    var calcDelay = (host.d0 && targetDate) ? rbmWebDiffDays_(targetDate, host.d0) : (host.cumDelayDays !== '' ? Number(host.cumDelayDays) : null);
+
+    var approvalReasons = [];
+    if (host.d0 && calcDelay !== null && calcDelay > delayLimit) {
+      approvalReasons.push('超' + delayLimit + '天延期(' + calcDelay + '天)');
+    }
+    if (String(host.adjustScale || '').trim() === '改小轮' &&
+        rbmWebNeedsMinorRepeatApproval_(effConf, { adjustScale: host.adjustScale, effectiveDuration: effRes.duration, duration: host.duration }, completedDesc)) {
+      approvalReasons.push('连续2轮小轮');
+    }
+    var hasPendingFlag = String(host.dynamicFlag || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) !== -1;
+    var isActive = RBM_WEB_ACTIVE_STATUSES.indexOf(host.status) !== -1;
+    var needsApproval = isActive && (hasPendingFlag || (approvalReasons.length > 0 && !String(host.approvalNote || '').trim()));
+
+    var item = {
+      roundId: host.roundId,
+      configKey: host.configKey,
+      machine: host.assetNo,
+      workshop: (conf && conf.workshop) || rbmWebGetWorkshop_(host.roundId) || rbmWebGetWorkshop_(host.assetNo),
+      roundNo: host.roundNo,
+      level: host.level,
+      strategyType: host.strategyType,
+      durConfig: effConf.durConfig || '',
+      hasAlternating: mm.hasAlternating,
+      majorDur: mm.hasAlternating ? mm.majorDur : effRes.duration,
+      minorDur: mm.hasAlternating ? mm.minorDur : effRes.duration,
+      recommendedDur: host.duration,
+      adjustScale: host.adjustScale || '',
+      effectiveDuration: effRes.duration,
+      triggerDate: host.triggerDate,
+      triggerReason: host.triggerReason,
+      d0: host.d0,
+      planDate: host.planDate,
+      needAdjust: host.needAdjust || '',
+      adjustDate: host.adjustDate || '',
+      targetDate: targetDate,
+      cumDelayDays: calcDelay === null ? '' : calcDelay,
+      approvalNote: host.approvalNote || '',
+      needsApproval: needsApproval,
+      hasPendingFlag: hasPendingFlag,
+      approvalReasons: approvalReasons,
+      consecutiveSmallRisk: consecutiveSmallRisk,
+      recentCompleted: completedDesc.slice(0, 3).map(function (c) {
+        return {
+          roundNo: c.roundNo,
+          adjustScale: c.adjustScale || '',
+          duration: c.duration,
+          effectiveDuration: c.effectiveDuration || c.duration,
+          actualDoneDate: c.actualDoneDate || ''
+        };
+      }),
+      status: host.status,
+      isOverdue: host.isOverdue || '否',
+      overdueDays: Number(host.overdueDays || 0),
+      alertLevel: host.alertLevel || '',
+      dynamicFlag: host.dynamicFlag || '',
+      actualDoneDate: host.actualDoneDate || '',
+      syncStatus: host.syncStatus || '',
+      cancelNote: host.cancelNote || '',
+      siblingCount: grp.rows.length,
+      siblings: grp.rows.map(function (s) {
+        return {
+          rowRole: s.rowRole,
+          assetNo: s.assetNo,
+          auxObjNo: s.auxObjNo,
+          type1: s.type1,
+          type2: s.type2,
+          autoType: s.autoType,
+          duration: s.duration,
+          adjustScale: s.adjustScale || '',
+          effectiveDuration: s.effectiveDuration || s.duration,
+          needAdjust: s.needAdjust || '',
+          adjustDate: s.adjustDate || '',
+          status: s.status,
+          syncStatus: s.syncStatus || ''
+        };
+      })
+    };
+
+    if (isActive && item.isOverdue === '是' && item.overdueDays >= 30) {
+      severeOverdueCount++;
+      if (item.status === '待确认') pendingSevereCount++;
+      else scheduledSevereCount++;
+    }
+
+    if (item.status === '待确认') {
+      pendingRounds.push(item);
+    } else if (item.status === '已排程') {
+      scheduledCount++;
+      historyRounds.push(item);
+    } else if (item.status === '已完工') {
+      completedCount++;
+      historyRounds.push(item);
+    } else if (item.status === '已取消') {
+      cancelledCount++;
+      historyRounds.push(item);
+    }
+
+    if (needsApproval && hasPendingFlag) {
+      approvalRounds.push(item);
+    }
+  }
+
+  // 待确认列表按逾期天数降序、D0升序、机台号升序排列
+  pendingRounds.sort(function (a, b) {
+    if (b.overdueDays !== a.overdueDays) return b.overdueDays - a.overdueDays;
+    if (a.d0 && b.d0 && a.d0 !== b.d0) return a.d0 < b.d0 ? -1 : 1;
+    return a.machine < b.machine ? -1 : (a.machine > b.machine ? 1 : 0);
+  });
+  approvalRounds.sort(function (a, b) {
+    if (b.overdueDays !== a.overdueDays) return b.overdueDays - a.overdueDays;
+    return a.machine < b.machine ? -1 : 1;
+  });
+  historyRounds.sort(function (a, b) {
+    var order = { '已排程': 1, '已取消': 2, '已完工': 3 };
+    var oa = order[a.status] || 9;
+    var ob = order[b.status] || 9;
+    if (oa !== ob) return oa - ob;
+    if (b.triggerDate !== a.triggerDate) return b.triggerDate < a.triggerDate ? -1 : 1;
+    return a.machine < b.machine ? -1 : 1;
+  });
+
+  var hitFullCount = 0;
+  var devicesStatus = statusRows.map(function (st) {
+    var conf = configsMap[st.configKey] || {};
+    var devStatus = conf.status || (['未投产', '长期停用', '报废'].indexOf(st.roundStatus) !== -1 ? st.roundStatus : '在用');
+    var isHitFull = st.hitFullInterval === '是' && ['未投产', '长期停用', '报废'].indexOf(devStatus) === -1;
+    if (isHitFull) hitFullCount++;
+    return {
+      configKey: st.configKey,
+      machine: st.machine,
+      workshop: st.workshop,
+      level: st.level,
+      strategyType: st.strategyType,
+      deviceStatus: devStatus,
+      durConfig: conf.durConfig || '',
+      oddEvenConfig: conf.oddEvenConfig || '',
+      initBaseDateShift: conf.initBaseDateShift || '',
+      deviceNote: conf.note || '',
+      lastDoneDateShift: st.lastDoneDateShift,
+      completionSource: st.completionSource,
+      cumHours: st.cumHours,
+      remInterval: st.remInterval,
+      fullInterval: st.fullInterval,
+      hitFullInterval: st.hitFullInterval,
+      mandatoryDue: st.mandatoryDue,
+      daysToMandatory: st.daysToMandatory,
+      currentRound: st.currentRound,
+      roundStatus: st.roundStatus,
+      d0: st.d0,
+      overdueDays: st.overdueDays,
+      alertLevel: st.alertLevel,
+      anomalyNote: st.anomalyNote
+    };
+  });
+
+  return {
+    shadowMode: shadowMode,
+    mailTestMode: mailTestMode,
+    delayLimit: delayLimit,
+    lastRun: lastRun,
+    kpis: {
+      pendingCount: pendingRounds.length,
+      severeOverdueCount: severeOverdueCount,
+      pendingSevereCount: pendingSevereCount,
+      scheduledSevereCount: scheduledSevereCount,
+      pendingApprovalCount: approvalRounds.length,
+      hitFullCount: hitFullCount,
+      scheduledCount: scheduledCount,
+      completedCount: completedCount,
+      cancelledCount: cancelledCount,
+      uncommissionedCount: uncommissionedCount
+    },
+    pendingRounds: pendingRounds,
+    approvalRounds: approvalRounds,
+    historyRounds: historyRounds,
+    devicesStatus: devicesStatus
+  };
+}
+
+// ==================== 核心写入逻辑（纯函数，支持 Node 单测） ====================
+
+function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr) {
+  if (!user || !user.canConfirm) {
+    return { ok: false, error: '当前角色（' + ((user && user.role) || '无') + '）无权执行排程确认' };
+  }
+  var roundId = String((payload && payload.roundId) || '').trim();
+  if (!roundId) return { ok: false, error: '缺少轮次ID' };
+
+  var needAdjust = String((payload && payload.needAdjust) || '').trim();
+  if (needAdjust !== '是' && needAdjust !== '否') {
+    return { ok: false, error: '请明确选择「是否需调整」（是 / 否）' };
+  }
+
+  var rawAdjScale = String((payload && payload.adjustScale) || '').trim();
+  if (RBM_WEB_VALID_ADJUST_SCALES.indexOf(rawAdjScale) === -1) {
+    return { ok: false, error: '非法的调整大小轮选项：' + rawAdjScale };
+  }
+  var adjustScale = rawAdjScale === '不调整' ? '' : rawAdjScale;
+
+  var adjustDate = '';
+  if (needAdjust === '是') {
+    adjustDate = rbmWebParseYmd_(payload.adjustDate);
+    if (!adjustDate) return { ok: false, error: '选择「需要调整日期」时，必须填写有效的调整日期（YYYY-MM-DD）' };
+  }
+
+  var out = (ledgerRows || []).map(function (r) { return Object.assign({}, r); });
+  var roundIndices = [];
+  var hostIdx = -1;
+  var completedDesc = [];
+
+  for (var i = 0; i < out.length; i++) {
+    if (out[i].roundId === roundId) {
+      roundIndices.push(i);
+      if (out[i].rowRole === '主机') hostIdx = i;
+    }
+  }
+  if (hostIdx === -1) return { ok: false, error: '未找到轮次ID对应的主机记录：' + roundId };
+
+  var host = out[hostIdx];
+  if (host.status === '已完工' || host.status === '已取消') {
+    return { ok: false, error: '该轮次当前状态为「' + host.status + '」，不可修改排程' };
+  }
+  if (needAdjust === '否' && !host.planDate) {
+    return { ok: false, error: '该轮次缺少计划PM日(3周后)，请选择「是」并指定调整日期' };
+  }
+
+  for (var c = 0; c < out.length; c++) {
+    var cr = out[c];
+    if (cr.configKey === host.configKey && cr.rowRole === '主机' && cr.status === '已完工' && Number(cr.roundNo) < Number(host.roundNo)) {
+      completedDesc.push(cr);
+    }
+  }
+  completedDesc.sort(function (a, b) { return Number(b.roundNo) - Number(a.roundNo); });
+
+  var conf = (configsMap && configsMap[host.configKey]) || null;
+  var effConf = conf || rbmWebInferFallbackScaleConfig_(host);
+  var mm = rbmWebGetMajorMinor_(effConf);
+  if ((adjustScale === '改大轮' || adjustScale === '改小轮') && !mm.hasAlternating) {
+    return { ok: false, error: '该机型（' + host.strategyType + '）为固定保养时长，不支持调整大小轮' };
+  }
+
+  var effRes = rbmWebResolveEffectiveDur_(effConf, host.duration, adjustScale);
+  var targetDate = needAdjust === '否' ? host.planDate : adjustDate;
+  var delayLimit = Number((cfg && cfg.DELAY_APPROVAL_DAYS) || 30);
+  var cumDelayDays = host.d0 ? rbmWebDiffDays_(targetDate, host.d0) : '';
+
+  var approvalReasons = [];
+  if (host.d0 && cumDelayDays !== '' && cumDelayDays > delayLimit) {
+    approvalReasons.push('超' + delayLimit + '天延期(' + cumDelayDays + '天)');
+  }
+  var hostCheck = Object.assign({}, host, { adjustScale: adjustScale, effectiveDuration: effRes.duration });
+  if (adjustScale === '改小轮' && rbmWebNeedsMinorRepeatApproval_(effConf, hostCheck, completedDesc)) {
+    approvalReasons.push('连续2轮小轮');
+  }
+
+  var needsApproval = approvalReasons.length > 0;
+  var reason = String((payload && payload.reason) || '').trim();
+  var managerDirectApprove = Boolean(payload && payload.managerDirectApprove && user.isManager);
+  var actorLabel = (user.sapId ? (user.sapId + '/') : '') + user.name;
+
+  var prevHostNeedAdjust = host.needAdjust || '';
+  var nextApprovalNote = host.approvalNote || '';
+  var nextCancelNote = host.cancelNote || '';
+  var nextDynamicFlag = rbmWebRemoveTags_(host.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG, '超30天延期', '连续小轮']);
+  var statusLabel = '已确认排程，等待同步至 PmPlan';
+
+  if (needsApproval) {
+    if (!reason) {
+      return { ok: false, error: '触发审批条件（' + approvalReasons.join('、') + '），必须填写申请原因' };
+    }
+    if (managerDirectApprove) {
+      nextApprovalNote = nowStr + ' 批准 by ' + actorLabel + ': ' + reason;
+      statusLabel = '经理已直接批准，等待同步至 PmPlan';
+    } else {
+      // 关键：待审批状态下 approvalNote 必须保持为空，确保 RBM_Engine_V2 继续拦截 PmPlan 同步
+      nextApprovalNote = '';
+      nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, RBM_WEB_PENDING_APPROVAL_TAG);
+      for (var ar = 0; ar < approvalReasons.length; ar++) {
+        if (approvalReasons[ar].indexOf('连续2轮小轮') !== -1) {
+          nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, '连续小轮');
+        } else {
+          nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, '超30天延期');
+        }
+      }
+      var reqLog = '[待审批申请 ' + nowStr + ' ' + actorLabel + '] ' + approvalReasons.join('、') + '：' + reason;
+      nextCancelNote = nextCancelNote ? (nextCancelNote + ' | ' + reqLog) : reqLog;
+      statusLabel = '已提交审批（' + approvalReasons.join('、') + '），待经理批准';
+    }
+  } else {
+    if (reason) {
+      var noteLog = '[排程备注 ' + nowStr + ' ' + actorLabel + '] ' + reason;
+      nextCancelNote = nextCancelNote ? (nextCancelNote + ' | ' + noteLog) : noteLog;
+    }
+  }
+
+  for (var idxPos = 0; idxPos < roundIndices.length; idxPos++) {
+    var ri = roundIndices[idxPos];
+    var row = out[ri];
+    row.adjustScale = adjustScale;
+    row.effectiveDuration = effRes.duration;
+    // 主机行直接更新；配套行在为空或与主机原值一致时同步继承
+    if (row.rowRole === '主机' || !row.needAdjust || row.needAdjust === prevHostNeedAdjust) {
+      row.needAdjust = needAdjust;
+      row.adjustDate = adjustDate;
+      row.cumDelayDays = cumDelayDays;
+    }
+    if (row.rowRole === '主机') {
+      row.approvalNote = nextApprovalNote;
+      row.dynamicFlag = nextDynamicFlag;
+      row.cancelNote = nextCancelNote;
+    } else {
+      row.approvalNote = nextApprovalNote;
+    }
+  }
+
+  return {
+    ok: true,
+    rows: out,
+    roundId: roundId,
+    targetDate: targetDate,
+    effectiveDuration: effRes.duration,
+    cumDelayDays: cumDelayDays,
+    needsApproval: needsApproval && !managerDirectApprove,
+    approvalReasons: approvalReasons,
+    message: statusLabel
+  };
+}
+
+function rbmWebApplyManagerDecision_(ledgerRows, payload, user, nowStr) {
+  if (!user || !user.canApprove) {
+    return { ok: false, error: '仅限「经理」角色执行审批操作' };
+  }
+  var roundId = String((payload && payload.roundId) || '').trim();
+  var decision = String((payload && payload.decision) || '').trim();
+  var comment = String((payload && payload.comment) || '').trim();
+  if (!roundId) return { ok: false, error: '缺少轮次ID' };
+  if (decision !== 'approve' && decision !== 'reject') {
+    return { ok: false, error: '请选择审批结论（批准 / 驳回）' };
+  }
+  if (decision === 'reject' && !comment) {
+    return { ok: false, error: '驳回时必须填写审批意见' };
+  }
+
+  var out = (ledgerRows || []).map(function (r) { return Object.assign({}, r); });
+  var roundIndices = [];
+  var hostIdx = -1;
+  for (var i = 0; i < out.length; i++) {
+    if (out[i].roundId === roundId) {
+      roundIndices.push(i);
+      if (out[i].rowRole === '主机') hostIdx = i;
+    }
+  }
+  if (hostIdx === -1) return { ok: false, error: '未找到轮次ID对应的主机记录：' + roundId };
+  if (out[hostIdx].status === '已完工' || out[hostIdx].status === '已取消') {
+    return { ok: false, error: '该轮次当前状态为「' + out[hostIdx].status + '」，无法审批' };
+  }
+
+  var actorLabel = (user.sapId ? (user.sapId + '/') : '') + user.name;
+  var msg = '';
+  if (decision === 'approve') {
+    var approvalText = nowStr + ' 批准 by ' + actorLabel + ': ' + (comment || '同意按提报方案执行');
+    for (var a = 0; a < roundIndices.length; a++) {
+      var ra = out[roundIndices[a]];
+      ra.approvalNote = approvalText;
+      if (ra.rowRole === '主机') {
+        ra.dynamicFlag = rbmWebRemoveTags_(ra.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG]);
+      }
+    }
+    msg = '已批准，等待 15:00 自动同步（或正式模式手动同步）至 PmPlan';
+  } else {
+    var rejectLog = '[' + nowStr + ' 驳回 by ' + actorLabel + '] ' + comment;
+    for (var b = 0; b < roundIndices.length; b++) {
+      var rb = out[roundIndices[b]];
+      rb.needAdjust = '';
+      rb.adjustDate = '';
+      rb.cumDelayDays = '';
+      rb.approvalNote = '';
+      if (rb.rowRole === '主机') {
+        rb.dynamicFlag = rbmWebRemoveTags_(rb.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG]);
+        rb.cancelNote = rb.cancelNote ? (rb.cancelNote + ' | ' + rejectLog) : rejectLog;
+      }
+    }
+    msg = '已驳回，已清空原确认日期并退回「待确认排程」';
+  }
+
+  return { ok: true, rows: out, roundId: roundId, decision: decision, message: msg };
+}
+
+function rbmWebApplyCancelRound_(ledgerRows, payload, user, nowStr) {
+  if (!user || !user.canCancel) {
+    return { ok: false, error: '当前角色（' + ((user && user.role) || '无') + '）无权取消保养轮次' };
+  }
+  var roundId = String((payload && payload.roundId) || '').trim();
+  var reason = String((payload && payload.reason) || '').trim();
+  if (!roundId) return { ok: false, error: '缺少轮次ID' };
+  if (!reason) return { ok: false, error: '取消本轮时必须填写原因' };
+
+  var out = (ledgerRows || []).map(function (r) { return Object.assign({}, r); });
+  var roundIndices = [];
+  var hostIdx = -1;
+  for (var i = 0; i < out.length; i++) {
+    if (out[i].roundId === roundId) {
+      roundIndices.push(i);
+      if (out[i].rowRole === '主机') hostIdx = i;
+    }
+  }
+  if (hostIdx === -1) return { ok: false, error: '未找到轮次ID对应的主机记录：' + roundId };
+  if (out[hostIdx].status === '已完工') {
+    return { ok: false, error: '该轮次已完工，不可取消' };
+  }
+  if (out[hostIdx].status === '已取消') {
+    return { ok: false, error: '该轮次已处于取消状态' };
+  }
+
+  var actorLabel = (user.sapId ? (user.sapId + '/') : '') + user.name;
+  var cancelLog = '[' + nowStr + ' 取消 by ' + actorLabel + '] ' + reason;
+
+  // 严格保留原始应保养日 D0 与运行小时，不重置计时
+  for (var k = 0; k < roundIndices.length; k++) {
+    var rk = out[roundIndices[k]];
+    rk.status = '已取消';
+    rk.dynamicFlag = rbmWebRemoveTags_(rk.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG]);
+    if (rk.rowRole === '主机') {
+      rk.cancelNote = rk.cancelNote ? (rk.cancelNote + ' | ' + cancelLog) : cancelLog;
+    }
+  }
+
+  return {
+    ok: true,
+    rows: out,
+    roundId: roundId,
+    preservedD0: out[hostIdx].d0,
+    message: '已取消本轮（已保留 D0：' + (out[hostIdx].d0 || '-') + '，下次计算将重新评估）'
+  };
+}
+
+function rbmWebApplyActivateMachine_(deviceValues, payload, user, nowStr) {
+  if (!user || !user.canActivate) {
+    return { ok: false, error: '当前角色（' + ((user && user.role) || '无') + '）无权执行新机投产启用' };
+  }
+  var configKey = String((payload && payload.configKey) || '').trim();
+  var baseDateShift = String((payload && payload.baseDateShift) || '').trim();
+  var note = String((payload && payload.note) || '').trim();
+  if (!configKey) return { ok: false, error: '缺少配置键' };
+  if (!/^\d{4}-\d{2}-\d{2}_[123]$/.test(baseDateShift)) {
+    return { ok: false, error: '计时基准日期班次格式无效，须为 YYYY-MM-DD_1 / _2 / _3' };
+  }
+  if (!deviceValues || deviceValues.length <= 1) {
+    return { ok: false, error: '设备对象配置表为空' };
+  }
+
+  var h = rbmWebHeaderMap_(deviceValues[0]);
+  var ckIdx = h['配置键'];
+  var stIdx = h['设备状态'];
+  var baseIdx = h['计时基准日期班次'] !== undefined ? h['计时基准日期班次'] : h['初始化基准日期班次'];
+  var noteIdx = h['备注'];
+  if (ckIdx === undefined || stIdx === undefined || baseIdx === undefined) {
+    return { ok: false, error: '设备对象配置表缺少必要列（配置键/设备状态/计时基准日期班次）' };
+  }
+
+  var targetRowIdx = -1;
+  for (var i = 1; i < deviceValues.length; i++) {
+    if (String(deviceValues[i][ckIdx] || '').trim() === configKey) {
+      targetRowIdx = i;
+      break;
+    }
+  }
+  if (targetRowIdx === -1) {
+    return { ok: false, error: '未找到配置键：' + configKey };
+  }
+
+  var curStatus = String(deviceValues[targetRowIdx][stIdx] || '').trim();
+  if (curStatus !== '未投产') {
+    return { ok: false, error: '仅限「未投产」设备执行投产启用（当前状态：' + curStatus + '）' };
+  }
+
+  var actorLabel = (user.sapId ? (user.sapId + '/') : '') + user.name;
+  var prevNote = noteIdx !== undefined ? String(deviceValues[targetRowIdx][noteIdx] || '').trim() : '';
+  var actLog = '[' + nowStr + ' 投产启用 by ' + actorLabel + '] 起点=' + baseDateShift + (note ? (' ' + note) : '');
+  var nextNote = prevNote ? (prevNote + '；' + actLog) : actLog;
+
+  return {
+    ok: true,
+    sheetRow: targetRowIdx + 1,
+    statusCol: stIdx + 1,
+    baseCol: baseIdx + 1,
+    noteCol: noteIdx !== undefined ? noteIdx + 1 : 0,
+    nextStatus: '在用',
+    baseDateShift: baseDateShift,
+    nextNote: nextNote,
+    message: '已将 ' + configKey + ' 启用为「在用」，计时基准日期班次=' + baseDateShift
+  };
+}
+
+// ==================== 手动同步 PmPlan 计划构建（与 04_MasterPlanWriter.js 保持一致） ====================
+
+function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
+  var delayLimit = Number((cfg && cfg.DELAY_APPROVAL_DAYS) || 30);
+  var blockedRounds = {};
+  var blockedList = [];
+  var completedByConfig = {};
+  var hostExecDurByRound = {};
+  var hostConfirmByRound = {};
+
+  for (var c = 0; c < ledgerRows.length; c++) {
+    var cr = ledgerRows[c];
+    if (cr.rowRole === '主机' && cr.status === '已完工') {
+      if (!completedByConfig[cr.configKey]) completedByConfig[cr.configKey] = [];
+      completedByConfig[cr.configKey].push(cr);
+    }
+  }
+  Object.keys(completedByConfig).forEach(function (ck) {
+    completedByConfig[ck].sort(function (a, b) { return Number(b.roundNo) - Number(a.roundNo); });
+  });
+
+  for (var i = 0; i < ledgerRows.length; i++) {
+    var hr = ledgerRows[i];
+    if (hr.rowRole !== '主机') continue;
+    var conf = (configsMap && configsMap[hr.configKey]) || null;
+    var effConf = conf || rbmWebInferFallbackScaleConfig_(hr);
+    var effRes = rbmWebResolveEffectiveDur_(effConf, hr.duration, hr.adjustScale);
+    var execDur = effRes.duration;
+    hostExecDurByRound[hr.roundId] = execDur;
+    hostConfirmByRound[hr.roundId] = {
+      needAdjust: String(hr.needAdjust || '').trim(),
+      adjustDate: hr.adjustDate || '',
+      planDate: hr.planDate || ''
+    };
+
+    if (hr.syncStatus || hr.status === '已取消' || hr.status === '已完工') continue;
+
+    var hostForCheck = Object.assign({}, hr, { effectiveDuration: execDur });
+    if (String(hr.adjustScale || '').trim() === '改小轮' &&
+        rbmWebNeedsMinorRepeatApproval_(effConf, hostForCheck, completedByConfig[hr.configKey] || []) &&
+        !String(hr.approvalNote || '').trim()) {
+      blockedRounds[hr.roundId] = true;
+      blockedList.push({ roundId: hr.roundId, machine: hr.assetNo, reason: '连续小轮未审批' });
+      continue;
+    }
+
+    var targetDate = hr.needAdjust === '否' ? hr.planDate : (hr.needAdjust === '是' ? hr.adjustDate : '');
+    if (!targetDate) continue;
+    if (hr.d0) {
+      var delay = rbmWebDiffDays_(targetDate, hr.d0);
+      if (delay !== null && delay > delayLimit && !String(hr.approvalNote || '').trim()) {
+        blockedRounds[hr.roundId] = true;
+        blockedList.push({ roundId: hr.roundId, machine: hr.assetNo, delayDays: delay, reason: '超' + delayLimit + '天延期未审批' });
+      }
+    }
+  }
+
+  var toInsert = [];
+  var toMarkNoPlan = [];
+  for (var j = 0; j < ledgerRows.length; j++) {
+    var r = ledgerRows[j];
+    if (r.syncStatus || r.status === '已取消' || r.status === '已完工') continue;
+    if (blockedRounds[r.roundId]) continue;
+
+    var effNeedAdjust = String(r.needAdjust || '').trim();
+    var effAdjustDate = r.adjustDate || '';
+    var effPlanDate = r.planDate || '';
+    if (r.rowRole !== '主机' && !effNeedAdjust && hostConfirmByRound[r.roundId]) {
+      var hc = hostConfirmByRound[r.roundId];
+      effNeedAdjust = hc.needAdjust;
+      effAdjustDate = hc.adjustDate;
+      effPlanDate = hc.planDate || effPlanDate;
+    }
+    var pmDate = effNeedAdjust === '否' ? effPlanDate : (effNeedAdjust === '是' ? effAdjustDate : '');
+    if (!pmDate) continue;
+
+    var isAllNa = r.type1 === 'NA' && r.type2 === 'NA' && r.autoType === 'NA';
+    if (isAllNa) {
+      toMarkNoPlan.push({ rowIndex: j, roundId: r.roundId });
+      continue;
+    }
+    var rowDur = hostExecDurByRound[r.roundId] || r.effectiveDuration || r.duration;
+    if (!rowDur || !r.type1 || !r.type2 || !r.autoType) continue;
+    var workshop = rbmWebGetWorkshop_(r.roundId);
+    if (!workshop) continue;
+
+    var row21 = [
+      rbmWebCalcWeekNum_(pmDate),
+      workshop,
+      'INJ',
+      pmDate,
+      '08:00:00',
+      r.assetNo,
+      rowDur,
+      '',
+      '=if(row()=1,"机型",IF(indirect("F"&row())="","",vlookup(indirect("F"&row()),\'初始设置\'!N:O,2,0)))',
+      '=if(row()=1,"类别",if(OR(indirect("R"&row())<>"",indirect("S"&row())<>""),Join("/",unique(TRANSPOSE({IF(indirect("F"&row())="","",split(VLOOKUP(indirect("I"&row()),\'初始设置\'!X:Y,2,0),"/")),filter(indirect("R"&row()&":S"&row()),indirect("R"&row()&":S"&row())<>"")}))),IF(indirect("F"&row())="","",if(indirect("H"&row())="模内机械手月保养","PM",VLOOKUP(indirect("I"&row()),\'初始设置\'!X:Y,2,0)))))',
+      r.type1,
+      r.type2,
+      r.autoType,
+      '', '', '', '', '', '', '',
+      r.auxObjNo
+    ];
+    toInsert.push({ rowIndex: j, roundId: r.roundId, workshop: workshop, pmDate: pmDate, assetNo: r.assetNo, row21: row21 });
+  }
+  return { toInsert: toInsert, toMarkNoPlan: toMarkNoPlan, blockedList: blockedList };
+}
+
+function rbmWebPlanMasterUpdates_(existingRows, pendingInsertRows) {
+  var existingMap = {};
+  for (var i = 1; i < existingRows.length; i++) {
+    var d = rbmWebParseYmd_(existingRows[i][3]);
+    var aem = String(existingRows[i][5] || '').trim();
+    if (d && aem) existingMap[d + '_' + aem] = i + 1;
+  }
+
+  var updates = {};
+  var colUUpdates = {};
+  var appendsMap = {};
+  var appendsOrder = [];
+
+  for (var j = 0; j < pendingInsertRows.length; j++) {
+    var item = pendingInsertRows[j];
+    var arr = item.row21.slice();
+    var key = rbmWebParseYmd_(arr[3]) + '_' + String(arr[5] || '').trim();
+    if (!key || key === '_') continue;
+
+    if (existingMap[key]) {
+      var targetRow = existingMap[key];
+      var baseTypes = updates[targetRow] || [existingRows[targetRow - 1][10], existingRows[targetRow - 1][11], existingRows[targetRow - 1][12]];
+      updates[targetRow] = rbmWebMergeEquipmentTypes_(baseTypes, [arr[10], arr[11], arr[12]]);
+      var baseU = colUUpdates[targetRow] !== undefined ? colUUpdates[targetRow] : existingRows[targetRow - 1][20];
+      colUUpdates[targetRow] = rbmWebMergeSelectedMachines_(baseU, arr[20]);
+    } else if (appendsMap[key]) {
+      var ex = appendsMap[key];
+      var merged = rbmWebMergeEquipmentTypes_([ex[10], ex[11], ex[12]], [arr[10], arr[11], arr[12]]);
+      ex[10] = merged[0]; ex[11] = merged[1]; ex[12] = merged[2];
+      ex[20] = rbmWebMergeSelectedMachines_(ex[20], arr[20]);
+    } else {
+      var initMerged = rbmWebMergeEquipmentTypes_(['NA', 'NA', 'NA'], [arr[10], arr[11], arr[12]]);
+      arr[10] = initMerged[0]; arr[11] = initMerged[1]; arr[12] = initMerged[2];
+      arr[20] = rbmWebMergeSelectedMachines_('', arr[20]);
+      appendsMap[key] = arr;
+      appendsOrder.push(key);
+    }
+  }
+
+  return {
+    updates: updates,
+    colUUpdates: colUUpdates,
+    appends: appendsOrder.map(function (k) { return appendsMap[k]; })
+  };
+}
+
+// ==================== Apps Script 内部 IO 工具 ====================
+
+function rbmWebGetSessionEmail_() {
+  try {
+    return String(Session.getActiveUser().getEmail() || '').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function rbmWebLoadUserAccess_(edsId, edsName, processCode) {
+  var ss = SpreadsheetApp.openById(RBM_WEB_USERID_SS_ID);
+  var ws = ss.getSheetByName(RBM_WEB_USERID_SHEET_NAME);
+  if (!ws) return rbmWebResolveUserAccess_([], edsId, edsName, rbmWebGetSessionEmail_(), processCode);
+  var rows = ws.getDataRange().getDisplayValues();
+  return rbmWebResolveUserAccess_(rows, edsId, edsName, rbmWebGetSessionEmail_(), processCode);
+}
+
+function rbmWebOpenProcessSs_(processCode) {
+  var code = String(processCode || 'INJ').trim().toUpperCase();
+  var meta = RBM_WEB_PROCESS_SHEETS[code];
+  if (!meta) throw new Error('暂未配置的工序：' + code);
+  return { meta: meta, ss: SpreadsheetApp.openById(meta.ssId) };
+}
+
+function rbmWebAppendLog_(ss, taskName, modeLabel, status, summary, anomalies) {
+  try {
+    var logWs = ss.getSheetByName(RBM_WEB_SHEETS.LOG);
+    if (!logWs) return;
+    logWs.appendRow([rbmWebNowStr_(), taskName, modeLabel, status, summary, anomalies || '']);
+  } catch (e) {
+    console.warn('RBM_WEB append log failed:', e);
+  }
+}
+
+function rbmWebReadLastLog_(ss) {
+  try {
+    var ws = ss.getSheetByName(RBM_WEB_SHEETS.LOG);
+    if (!ws || ws.getLastRow() <= 1) return null;
+    var lastRow = ws.getRange(ws.getLastRow(), 1, 1, 6).getDisplayValues()[0];
+    return {
+      time: String(lastRow[0] || '').trim(),
+      taskName: String(lastRow[1] || '').trim(),
+      mode: String(lastRow[2] || '').trim(),
+      status: String(lastRow[3] || '').trim(),
+      summary: String(lastRow[4] || '').trim()
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function rbmWebWriteLedgerAll_(ledgerSheet, ledgerRows) {
+  if (!ledgerRows || ledgerRows.length === 0) return;
+  var out = ledgerRows.map(rbmWebLedgerObjToArray_);
+  ledgerSheet.getRange(2, 1, out.length, RBM_WEB_LEDGER_HEADERS.length).setValues(out);
+}
+
+// ==================== 对外 RPC 接口（统一返回 JSON 字符串） ====================
+
+function checkRbmSchedulePermission(edsId, edsName) {
+  try {
+    var user = rbmWebLoadUserAccess_(edsId, edsName, '');
+    return JSON.stringify({
+      allowed: user.allowed,
+      role: user.role,
+      name: user.name,
+      sapId: user.sapId,
+      allowedProcesses: user.allowedProcesses
+    });
+  } catch (e) {
+    return JSON.stringify({ allowed: false, error: String(e && e.message || e) });
+  }
+}
+
+function getRbmScheduleDashboard(edsId, edsName, processCode) {
+  try {
+    var user = rbmWebLoadUserAccess_(edsId, edsName, processCode);
+    if (!user.allowed) {
+      return JSON.stringify({ ok: false, error: user.error || '无权访问' });
+    }
+    var ctx = rbmWebOpenProcessSs_(user.activeProcess);
+    var ss = ctx.ss;
+    var cfg = rbmWebReadConfigMap_(ss.getSheetByName(RBM_WEB_SHEETS.CONFIG).getDataRange().getDisplayValues());
+    var devices = rbmWebParseDevices_(ss.getSheetByName(RBM_WEB_SHEETS.DEVICES).getDataRange().getDisplayValues());
+    var statusRows = rbmWebParseStatus_(ss.getSheetByName(RBM_WEB_SHEETS.STATUS).getDataRange().getDisplayValues());
+    var ledgerRows = rbmWebParseLedger_(ss.getSheetByName(RBM_WEB_SHEETS.LEDGER).getDataRange().getDisplayValues());
+    var lastRun = rbmWebReadLastLog_(ss);
+
+    var model = rbmWebBuildDashboardModel_({
+      devices: devices,
+      statusRows: statusRows,
+      ledgerRows: ledgerRows,
+      cfg: cfg,
+      lastRun: lastRun
+    });
+    model.ok = true;
+    model.user = user;
+    model.process = ctx.meta;
+    model.serverTime = rbmWebNowStr_();
+    return JSON.stringify(model);
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: '读取 RBM 数据失败：' + String(e && e.message || e) });
+  }
+}
+
+function submitRbmScheduleConfirm(edsId, edsName, payloadJson) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    var payload = rbmWebParseJsonSafe_(payloadJson, {});
+    var user = rbmWebLoadUserAccess_(edsId, edsName, payload.processCode || '');
+    if (!user.allowed) return JSON.stringify({ ok: false, error: user.error || '无权访问' });
+
+    var ctx = rbmWebOpenProcessSs_(user.activeProcess);
+    var ss = ctx.ss;
+    var cfg = rbmWebReadConfigMap_(ss.getSheetByName(RBM_WEB_SHEETS.CONFIG).getDataRange().getDisplayValues());
+    var devices = rbmWebParseDevices_(ss.getSheetByName(RBM_WEB_SHEETS.DEVICES).getDataRange().getDisplayValues());
+    var configsMap = {};
+    for (var d = 0; d < devices.length; d++) configsMap[devices[d].configKey] = devices[d];
+
+    var ledgerSheet = ss.getSheetByName(RBM_WEB_SHEETS.LEDGER);
+    var ledgerRows = rbmWebParseLedger_(ledgerSheet.getDataRange().getDisplayValues());
+    var nowStr = rbmWebNowStr_();
+    var res = rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr);
+    if (!res.ok) return JSON.stringify(res);
+
+    rbmWebWriteLedgerAll_(ledgerSheet, res.rows);
+    var modeLabel = rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) ? '正式' : '影子试跑';
+    rbmWebAppendLog_(
+      ss,
+      'EDS排程确认',
+      modeLabel,
+      res.needsApproval ? 'WARN' : 'OK',
+      res.roundId + ' -> ' + res.targetDate + ' (' + res.effectiveDuration + 'h) by ' + user.name,
+      res.needsApproval ? ('待经理审批: ' + res.approvalReasons.join('、')) : ''
+    );
+    return JSON.stringify({
+      ok: true,
+      roundId: res.roundId,
+      targetDate: res.targetDate,
+      effectiveDuration: res.effectiveDuration,
+      needsApproval: res.needsApproval,
+      message: res.message
+    });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: '提交排程确认失败：' + String(e && e.message || e) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+function submitRbmManagerDecision(edsId, edsName, payloadJson) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    var payload = rbmWebParseJsonSafe_(payloadJson, {});
+    var user = rbmWebLoadUserAccess_(edsId, edsName, payload.processCode || '');
+    if (!user.allowed) return JSON.stringify({ ok: false, error: user.error || '无权访问' });
+
+    var ctx = rbmWebOpenProcessSs_(user.activeProcess);
+    var ss = ctx.ss;
+    var cfg = rbmWebReadConfigMap_(ss.getSheetByName(RBM_WEB_SHEETS.CONFIG).getDataRange().getDisplayValues());
+    var ledgerSheet = ss.getSheetByName(RBM_WEB_SHEETS.LEDGER);
+    var ledgerRows = rbmWebParseLedger_(ledgerSheet.getDataRange().getDisplayValues());
+    var nowStr = rbmWebNowStr_();
+    var res = rbmWebApplyManagerDecision_(ledgerRows, payload, user, nowStr);
+    if (!res.ok) return JSON.stringify(res);
+
+    rbmWebWriteLedgerAll_(ledgerSheet, res.rows);
+    var modeLabel = rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) ? '正式' : '影子试跑';
+    rbmWebAppendLog_(
+      ss,
+      'EDS经理审批',
+      modeLabel,
+      'OK',
+      res.roundId + ' [' + (res.decision === 'approve' ? '批准' : '驳回') + '] by ' + user.name,
+      String(payload.comment || '').trim()
+    );
+    return JSON.stringify({ ok: true, roundId: res.roundId, decision: res.decision, message: res.message });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: '提交审批结果失败：' + String(e && e.message || e) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+function cancelRbmRound(edsId, edsName, payloadJson) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    var payload = rbmWebParseJsonSafe_(payloadJson, {});
+    var user = rbmWebLoadUserAccess_(edsId, edsName, payload.processCode || '');
+    if (!user.allowed) return JSON.stringify({ ok: false, error: user.error || '无权访问' });
+
+    var ctx = rbmWebOpenProcessSs_(user.activeProcess);
+    var ss = ctx.ss;
+    var cfg = rbmWebReadConfigMap_(ss.getSheetByName(RBM_WEB_SHEETS.CONFIG).getDataRange().getDisplayValues());
+    var ledgerSheet = ss.getSheetByName(RBM_WEB_SHEETS.LEDGER);
+    var ledgerRows = rbmWebParseLedger_(ledgerSheet.getDataRange().getDisplayValues());
+    var nowStr = rbmWebNowStr_();
+    var res = rbmWebApplyCancelRound_(ledgerRows, payload, user, nowStr);
+    if (!res.ok) return JSON.stringify(res);
+
+    rbmWebWriteLedgerAll_(ledgerSheet, res.rows);
+    var modeLabel = rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) ? '正式' : '影子试跑';
+    rbmWebAppendLog_(
+      ss,
+      'EDS取消轮次',
+      modeLabel,
+      'WARN',
+      res.roundId + ' 已取消(保留D0=' + (res.preservedD0 || '-') + ') by ' + user.name,
+      String(payload.reason || '').trim()
+    );
+    return JSON.stringify({ ok: true, roundId: res.roundId, message: res.message });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: '取消本轮失败：' + String(e && e.message || e) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+function activateRbmMachine(edsId, edsName, payloadJson) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    var payload = rbmWebParseJsonSafe_(payloadJson, {});
+    var user = rbmWebLoadUserAccess_(edsId, edsName, payload.processCode || '');
+    if (!user.allowed) return JSON.stringify({ ok: false, error: user.error || '无权访问' });
+
+    var ctx = rbmWebOpenProcessSs_(user.activeProcess);
+    var ss = ctx.ss;
+    var cfg = rbmWebReadConfigMap_(ss.getSheetByName(RBM_WEB_SHEETS.CONFIG).getDataRange().getDisplayValues());
+    var devSheet = ss.getSheetByName(RBM_WEB_SHEETS.DEVICES);
+    var devValues = devSheet.getDataRange().getDisplayValues();
+    var nowStr = rbmWebNowStr_();
+    var res = rbmWebApplyActivateMachine_(devValues, payload, user, nowStr);
+    if (!res.ok) return JSON.stringify(res);
+
+    devSheet.getRange(res.sheetRow, res.statusCol).setValue(res.nextStatus);
+    devSheet.getRange(res.sheetRow, res.baseCol).setValue(res.baseDateShift);
+    if (res.noteCol > 0) {
+      devSheet.getRange(res.sheetRow, res.noteCol).setValue(res.nextNote);
+    }
+
+    var modeLabel = rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) ? '正式' : '影子试跑';
+    rbmWebAppendLog_(
+      ss,
+      'EDS新机投产启用',
+      modeLabel,
+      'OK',
+      payload.configKey + ' 未投产 -> 在用 (计时基准=' + res.baseDateShift + ') by ' + user.name,
+      String(payload.note || '').trim()
+    );
+    return JSON.stringify({ ok: true, configKey: payload.configKey, message: res.message });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: '投产启用失败：' + String(e && e.message || e) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+function triggerRbmManualPmPlanSync(edsId, edsName, processCode) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    var user = rbmWebLoadUserAccess_(edsId, edsName, processCode);
+    if (!user.allowed) return JSON.stringify({ ok: false, error: user.error || '无权访问' });
+    if (!user.canSync) {
+      return JSON.stringify({ ok: false, error: '当前角色（' + user.role + '）无权执行手动同步' });
+    }
+
+    var ctx = rbmWebOpenProcessSs_(user.activeProcess);
+    var ss = ctx.ss;
+    var cfg = rbmWebReadConfigMap_(ss.getSheetByName(RBM_WEB_SHEETS.CONFIG).getDataRange().getDisplayValues());
+    if (!rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN)) {
+      return JSON.stringify({
+        ok: false,
+        blocked: true,
+        error: '当前处于影子试跑模式（WRITE_TO_PMPLAN ≠ TRUE），禁止写入 PmPlan 主计划。'
+      });
+    }
+    if (!cfg.PMPLAN_SS_ID) {
+      return JSON.stringify({ ok: false, error: '缺少 PMPLAN_SS_ID 配置' });
+    }
+
+    var ledgerSheet = ss.getSheetByName(RBM_WEB_SHEETS.LEDGER);
+    var ledgerRows = rbmWebParseLedger_(ledgerSheet.getDataRange().getDisplayValues());
+    var devices = rbmWebParseDevices_(ss.getSheetByName(RBM_WEB_SHEETS.DEVICES).getDataRange().getDisplayValues());
+    var configsMap = {};
+    for (var d = 0; d < devices.length; d++) configsMap[devices[d].configKey] = devices[d];
+
+    var plan = rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap);
+    var pmPlanSs = SpreadsheetApp.openById(cfg.PMPLAN_SS_ID);
+    var shops = ['TB1', 'TB2'];
+    var nowStr = rbmWebNowStr_();
+    var insertedCount = 0;
+
+    for (var s = 0; s < shops.length; s++) {
+      var shop = shops[s];
+      var batch = plan.toInsert.filter(function (x) { return x.workshop === shop; });
+      if (batch.length === 0) continue;
+      var targetSheet = pmPlanSs.getSheetByName(shop + ' INJ');
+      if (!targetSheet) continue;
+      var existing = targetSheet.getDataRange().getValues();
+      var ops = rbmWebPlanMasterUpdates_(existing, batch);
+
+      Object.keys(ops.updates).forEach(function (rowNumStr) {
+        var rn = Number(rowNumStr);
+        targetSheet.getRange(rn, 11, 1, 3).setValues([ops.updates[rowNumStr]]);
+        if (ops.colUUpdates && ops.colUUpdates[rowNumStr]) {
+          targetSheet.getRange(rn, 21, 1, 1).setValue(ops.colUUpdates[rowNumStr]);
+        }
+      });
+      if (ops.appends.length > 0) {
+        targetSheet.getRange(targetSheet.getLastRow() + 1, 1, ops.appends.length, ops.appends[0].length).setValues(ops.appends);
+      }
+
+      for (var b = 0; b < batch.length; b++) {
+        var idx = batch[b].rowIndex;
+        ledgerRows[idx].syncStatus = '已插入_' + nowStr;
+        if (ledgerRows[idx].rowRole === '主机' && ledgerRows[idx].status === '待确认') {
+          ledgerRows[idx].status = '已排程';
+        }
+        insertedCount++;
+      }
+    }
+
+    for (var n = 0; n < plan.toMarkNoPlan.length; n++) {
+      ledgerRows[plan.toMarkNoPlan[n].rowIndex].syncStatus = '已标注_' + nowStr + '[此保养不在主计划中]';
+    }
+
+    if (insertedCount > 0 || plan.toMarkNoPlan.length > 0) {
+      rbmWebWriteLedgerAll_(ledgerSheet, ledgerRows);
+    }
+
+    var blockedTxt = plan.blockedList.map(function (b) {
+      return b.roundId + '(' + b.reason + ')';
+    }).join(' | ');
+    rbmWebAppendLog_(
+      ss,
+      'EDS手动同步主计划',
+      '正式',
+      plan.blockedList.length > 0 ? 'WARN' : 'OK',
+      '已写入 ' + insertedCount + ' 行；标不入主计划 ' + plan.toMarkNoPlan.length + ' 行；拦截 ' + plan.blockedList.length + ' 项 by ' + user.name,
+      blockedTxt
+    );
+
+    return JSON.stringify({
+      ok: true,
+      insertedCount: insertedCount,
+      markedNoPlanCount: plan.toMarkNoPlan.length,
+      blockedCount: plan.blockedList.length,
+      message: '同步完成：写入 ' + insertedCount + ' 行，标不入主计划 ' + plan.toMarkNoPlan.length + ' 行，待审批拦截 ' + plan.blockedList.length + ' 项'
+    });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: '手动同步失败：' + String(e && e.message || e) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = {
+    RBM_WEB_PROCESS_SHEETS: RBM_WEB_PROCESS_SHEETS,
+    RBM_WEB_LEDGER_HEADERS: RBM_WEB_LEDGER_HEADERS,
+    rbmWebParseYmd_: rbmWebParseYmd_,
+    rbmWebDiffDays_: rbmWebDiffDays_,
+    rbmWebCalcWeekNum_: rbmWebCalcWeekNum_,
+    rbmWebGetWorkshop_: rbmWebGetWorkshop_,
+    rbmWebGetMajorMinor_: rbmWebGetMajorMinor_,
+    rbmWebIsDurationMajor_: rbmWebIsDurationMajor_,
+    rbmWebResolveEffectiveDur_: rbmWebResolveEffectiveDur_,
+    rbmWebNeedsMinorRepeatApproval_: rbmWebNeedsMinorRepeatApproval_,
+    rbmWebMergeEquipmentTypes_: rbmWebMergeEquipmentTypes_,
+    rbmWebMergeSelectedMachines_: rbmWebMergeSelectedMachines_,
+    rbmWebResolveUserAccess_: rbmWebResolveUserAccess_,
+    rbmWebParseDevices_: rbmWebParseDevices_,
+    rbmWebParseStatus_: rbmWebParseStatus_,
+    rbmWebParseLedger_: rbmWebParseLedger_,
+    rbmWebLedgerObjToArray_: rbmWebLedgerObjToArray_,
+    rbmWebReadConfigMap_: rbmWebReadConfigMap_,
+    rbmWebBuildDashboardModel_: rbmWebBuildDashboardModel_,
+    rbmWebApplyConfirmToLedger_: rbmWebApplyConfirmToLedger_,
+    rbmWebApplyManagerDecision_: rbmWebApplyManagerDecision_,
+    rbmWebApplyCancelRound_: rbmWebApplyCancelRound_,
+    rbmWebApplyActivateMachine_: rbmWebApplyActivateMachine_,
+    rbmWebBuildPendingPmPlanRows_: rbmWebBuildPendingPmPlanRows_,
+    rbmWebPlanMasterUpdates_: rbmWebPlanMasterUpdates_
+  };
+}
