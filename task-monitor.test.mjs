@@ -226,7 +226,8 @@ test('EDS 路由、受限导航、独立页面与邮箱 scope 接线完整', () 
   assert.match(readOptional('./Navigation_js.html'), /checkTaskMonitorAccess\(\)/);
   const html = readOptional('./TaskMonitor.html');
   assert.match(html, /include\("TaskMonitor-js"\)/);
-  assert.match(html, /alt="Colgate"/);
+  assert.match(html, /include\("ColgateLogo"\)/);
+  assert.match(readOptional('./ColgateLogo.html'), /alt="Colgate"/);
   assert.match(html, /<th>任务[^<]*<br>/);
 });
 
