@@ -378,4 +378,12 @@ describe('前端脚本语法校验', () => {
     const src = fs.readFileSync('./RBM_ScheduleBackend.js', 'utf8');
     assert.doesNotThrow(() => new vm.Script(src, { filename: 'RBM_ScheduleBackend.js' }));
   });
+  it('RBM_Schedule.html 使用全站标准 Colgate 抬头与欢迎条', () => {
+    const html = fs.readFileSync('./RBM_Schedule.html', 'utf8');
+    assert.match(html, /navbar navbar-expand-lg bg-nav/);
+    assert.match(html, /<\?!=include\("ColgateLogo"\);\?>/);
+    assert.match(html, /class="welcome-bar"/);
+    assert.match(html, /id="name"/);
+    assert.doesNotMatch(html, /rbm-topbar/);
+  });
 });

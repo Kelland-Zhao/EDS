@@ -179,7 +179,7 @@ function rbmLoadDashboard_(requestedProc) {
 function rbmRenderHeader_() {
   var u = rbmState.user || {};
   var d = rbmState.data || {};
-  $('#rbmUserName').text((u.name || '-') + (u.sapId ? '（' + u.sapId + '）' : ''));
+  $('#name').text((u.name || '-') + (u.sapId ? '（' + u.sapId + '）' : ''));
   $('#rbmUserRoleBadge')
     .text(u.role || '-')
     .removeClass('role-planner role-manager role-engineer role-mold')

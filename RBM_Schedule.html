@@ -11,16 +11,15 @@
   <style>
     html, body { margin:0; padding:0; }
     body { background:#f5f6f8; color:#2b2f36; font-size:13px; }
-    .rbm-topbar {
-      background:#fff; border-left:4px solid #E60012; padding:10px 16px;
-      margin:12px 0 10px 0; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,.05);
+    .welcome-bar {
+      background:#fff; border-left:4px solid #E60012; padding:10px 18px;
+      margin:12px 0 10px 0; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,.04);
       display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
     }
-    .rbm-title-main { font-size:16px; font-weight:700; color:#212529; line-height:1.2; }
-    .rbm-title-sub { font-size:11px; color:#6c757d; }
-    .rbm-user-pill {
-      display:inline-flex; align-items:center; gap:6px; padding:4px 10px;
-      border-radius:16px; font-size:12px; font-weight:600; background:#f1f3f5; color:#343a40;
+    .welcome-bar .greet { color:#333; font-size:15px; display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
+    .welcome-bar .greet #name { color:#E60012; font-weight:600; }
+    @media (max-width: 760px) {
+      .navbar-brand span span:first-child { font-size:24px !important; }
     }
     .rbm-role-badge {
       padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600;
@@ -132,6 +131,18 @@
   </style>
 </head>
 <body>
+  <nav class="navbar navbar-expand-lg bg-nav">
+    <div class="container-fluid">
+      <a class="navbar-brand" style="display:flex;align-items:center;gap:12px;text-decoration:none;">
+        <?!=include("ColgateLogo");?>
+        <span style="color:white;font-family:Arial,Helvetica,sans-serif;line-height:1.2;">
+          <span style="font-size:xx-large;font-weight:bold;">RBM 保养排程与审批</span><br>
+          <span style="font-size:14px;font-weight:400;opacity:0.85;">RBM Schedule &amp; Approval</span>
+        </span>
+      </a>
+    </div>
+  </nav>
+
   <div class="container-fluid px-3 pb-4">
     <!-- 无权限提示 -->
     <div id="accessDeniedPanel" class="access-denied-box d-none">
@@ -144,18 +155,11 @@
 
     <!-- 主内容 -->
     <div id="mainContentPanel" class="d-none">
-      <!-- 顶部栏 -->
-      <div class="rbm-topbar">
-        <div class="d-flex align-items-center gap-3 flex-wrap">
-          <div>
-            <div class="rbm-title-main"><i class="bi bi-calendar2-week text-danger me-1"></i>RBM 保养排程与审批</div>
-            <div class="rbm-title-sub">RBM Schedule &amp; Approval · 对应后台台账自动同步至 PmPlan</div>
-          </div>
-          <span class="rbm-user-pill">
-            <i class="bi bi-person-circle text-secondary"></i>
-            <span id="rbmUserName">-</span>
-            <span id="rbmUserRoleBadge" class="rbm-role-badge role-planner">-</span>
-          </span>
+      <!-- 欢迎条 -->
+      <div class="welcome-bar">
+        <div class="greet">
+          <span id="name"></span>，欢迎进入 RBM 保养排程与审批 / RBM Schedule &amp; Approval
+          <span id="rbmUserRoleBadge" class="rbm-role-badge role-planner ms-2">-</span>
         </div>
         <div class="d-flex align-items-center gap-2 flex-wrap">
           <div class="d-flex align-items-center gap-1">
