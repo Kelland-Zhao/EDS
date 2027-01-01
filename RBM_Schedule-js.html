@@ -8,7 +8,11 @@ var rbmState = {
   expandedHistory: {},
   currentRound: null,
   currentDevice: null,
-  submitting: false
+  submitting: false,
+  calYear: new Date().getFullYear(),
+  calMonth: new Date().getMonth() + 1,
+  cfCalYear: new Date().getFullYear(),
+  cfCalMonth: new Date().getMonth() + 1
 };
 
 function escRbmHtml(str) {
@@ -115,6 +119,127 @@ function rbmDiffDaysLocal_(ymdA, ymdB) {
   return Math.round((a - b) / 86400000);
 }
 
+function rbmTodayLocalYmd_() {
+  var t = new Date();
+  return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
+}
+
+function rbmAddDaysLocal_(ymd, delta) {
+  var p = String(ymd || '').split('-');
+  if (p.length !== 3) return '';
+  var dt = new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])));
+  dt.setUTCDate(dt.getUTCDate() + Number(delta || 0));
+  return dt.getUTCFullYear() + '-' + String(dt.getUTCMonth() + 1).padStart(2, '0') + '-' + String(dt.getUTCDate()).padStart(2, '0');
+}
+
+function rbmComputeWindowLocal_(startDate, startTime, durationHours) {
+  var p = String(startDate || '').split('-');
+  if (p.length !== 3) return null;
+  var baseMs = Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  var tm = String(startTime || '08:00').match(/(\d{1,2}):(\d{2})/);
+  var startMins = tm ? (Number(tm[1]) * 60 + Number(tm[2])) : 480;
+  var dur = Number(durationHours);
+  if (isNaN(dur) || dur <= 0) dur = 8;
+  var startMs = baseMs + startMins * 60000;
+  var endMs = startMs + dur * 3600000;
+  var endDt = new Date(endMs);
+  var endDate = endDt.getUTCFullYear() + '-' + String(endDt.getUTCMonth() + 1).padStart(2, '0') + '-' + String(endDt.getUTCDate()).padStart(2, '0');
+  var startHm = String(Math.floor(startMins / 60)).padStart(2, '0') + ':' + String(startMins % 60).padStart(2, '0');
+  var endHm = String(endDt.getUTCHours()).padStart(2, '0') + ':' + String(endDt.getUTCMinutes()).padStart(2, '0');
+  var occupiedDates = [];
+  var kStart = startMins < 480 ? -1 : 0;
+  for (var k = kStart; k <= 30; k++) {
+    var dayStartMs = baseMs + k * 86400000 + 480 * 60000;
+    var dayEndMs = dayStartMs + 86400000;
+    if (startMs < dayEndMs && dayStartMs < endMs) {
+      occupiedDates.push(rbmAddDaysLocal_(startDate, k));
+    }
+  }
+  if (!occupiedDates.length) occupiedDates.push(startDate);
+  var windowText = endDate === startDate
+    ? (startDate.slice(5) + ' ' + startHm + '~' + endHm)
+    : (startDate.slice(5) + ' ' + startHm + ' ~ ' + endDate.slice(5) + ' ' + endHm);
+  return {
+    startDate: startDate,
+    startTime: startHm,
+    endDate: endDate,
+    endTime: endHm,
+    duration: dur,
+    startMs: startMs,
+    endMs: endMs,
+    occupiedDates: occupiedDates,
+    spanDays: occupiedDates.length,
+    windowText: windowText
+  };
+}
+
+function rbmFindOverlapsLocal_(events, workshop, startDate, durationHours, excludeRoundId, includeMinor) {
+  var win = rbmComputeWindowLocal_(startDate, '08:00', durationHours);
+  if (!win) return { window: null, overlaps: [] };
+  var ws = String(workshop || '').trim().toUpperCase();
+  var exRid = String(excludeRoundId || '').trim();
+  var overlaps = [];
+  var list = events || [];
+  for (var i = 0; i < list.length; i++) {
+    var ev = list[i];
+    if (!ev) continue;
+    if (ws && String(ev.workshop || '').trim().toUpperCase() !== ws) continue;
+    if (!includeMinor && ev.isMinor) continue;
+    if (exRid && ev.roundId && ev.roundId === exRid) continue;
+    if (win.startMs < ev.endMs && ev.startMs < win.endMs) {
+      overlaps.push(ev);
+    }
+  }
+  return { window: win, overlaps: overlaps };
+}
+
+function rbmBuildMonthCells_(year, month) {
+  var firstDt = new Date(Date.UTC(year, month - 1, 1));
+  var firstDow = firstDt.getUTCDay() || 7; // 1=Mon..7=Sun
+  var startOffset = firstDow - 1;
+  var daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  var totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+  var firstGridDate = new Date(Date.UTC(year, month - 1, 1 - startOffset));
+  var cells = [];
+  for (var i = 0; i < totalCells; i++) {
+    var d = new Date(firstGridDate.getTime() + i * 86400000);
+    var y = d.getUTCFullYear();
+    var m = d.getUTCMonth() + 1;
+    var day = d.getUTCDate();
+    cells.push({
+      ymd: y + '-' + String(m).padStart(2, '0') + '-' + String(day).padStart(2, '0'),
+      dayNum: day,
+      inMonth: (y === year && m === month)
+    });
+  }
+  return cells;
+}
+
+function rbmShiftMonth_(year, month, delta) {
+  var dt = new Date(Date.UTC(year, month - 1 + delta, 1));
+  return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1 };
+}
+
+function rbmGroupEventsByDate_(events, wsFilter, includeMinor, excludeRoundId) {
+  var map = {};
+  var list = events || [];
+  var exRid = String(excludeRoundId || '').trim();
+  for (var i = 0; i < list.length; i++) {
+    var ev = list[i];
+    if (!ev) continue;
+    if (wsFilter && wsFilter !== 'ALL' && ev.workshop !== wsFilter) continue;
+    if (!includeMinor && ev.isMinor) continue;
+    if (exRid && ev.roundId && ev.roundId === exRid) continue;
+    var dates = ev.occupiedDates || [ev.startDate];
+    for (var d = 0; d < dates.length; d++) {
+      var ymd = dates[d];
+      if (!map[ymd]) map[ymd] = [];
+      map[ymd].push(ev);
+    }
+  }
+  return map;
+}
+
 function rbmFindRoundById_(roundId) {
   if (!rbmState.data) return null;
   var lists = [rbmState.data.pendingRounds || [], rbmState.data.historyRounds || [], rbmState.data.approvalRounds || []];
@@ -168,6 +293,7 @@ function rbmLoadDashboard_(requestedProc) {
       rbmRenderApprovalTable_();
       rbmRenderHistoryTable_();
       rbmRenderStatusTable_();
+      rbmRenderCalendarTab_();
     })
     .withFailureHandler(function (err) {
       Swal.close();
@@ -233,6 +359,12 @@ function rbmRenderKpis_() {
   else $apBadge.addClass('d-none');
   $('#badgeHistoryTab').text((rbmState.data.historyRounds || []).length);
   $('#badgeStatusTab').text((rbmState.data.devicesStatus || []).length);
+  var calToday = rbmTodayLocalYmd_();
+  var calEnd = rbmAddDaysLocal_(calToday, 60);
+  var calCnt = ((rbmState.data && rbmState.data.scheduleCalendar) || []).filter(function (ev) {
+    return !ev.isMinor && ev.startDate >= calToday && ev.startDate <= calEnd;
+  }).length;
+  $('#badgeCalendarTab').text(calCnt);
 }
 
 function rbmCountUnconfirmed_() {
@@ -532,6 +664,148 @@ function rbmRenderStatusTable_() {
   $tbody.html(html);
 }
 
+function rbmRenderCalendarTab_() {
+  var y = rbmState.calYear;
+  var m = rbmState.calMonth;
+  $('#calMonthLabel').text(y + '年' + String(m).padStart(2, '0') + '月');
+
+  var warn = (rbmState.data && rbmState.data.calendarWarning) || '';
+  if (warn) {
+    $('#calendarWarningBox').removeClass('d-none').text(warn);
+  } else {
+    $('#calendarWarningBox').addClass('d-none').text('');
+  }
+
+  var ws = $('#fCalWs').val() || 'ALL';
+  var includeMinor = $('#fCalIncludeMinor').prop('checked');
+  var events = (rbmState.data && rbmState.data.scheduleCalendar) || [];
+  var byDate = rbmGroupEventsByDate_(events, ws, includeMinor, '');
+  var today = rbmTodayLocalYmd_();
+  var cells = rbmBuildMonthCells_(y, m);
+  var dows = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+  var html = '';
+  for (var h = 0; h < dows.length; h++) {
+    html += '<div class="rbm-cal-head">' + dows[h] + '</div>';
+  }
+  for (var i = 0; i < cells.length; i++) {
+    var c = cells[i];
+    var list = byDate[c.ymd] || [];
+    var shopCounts = {};
+    var hasSameShopMulti = false;
+    for (var s = 0; s < list.length; s++) {
+      if (list[s].isMinor) continue;
+      var sw = list[s].workshop || '';
+      shopCounts[sw] = (shopCounts[sw] || 0) + 1;
+      if (shopCounts[sw] >= 2) hasSameShopMulti = true;
+    }
+    var cls = 'rbm-cal-cell'
+      + (c.inMonth ? '' : ' is-outside')
+      + (c.ymd === today ? ' is-today' : '')
+      + (hasSameShopMulti ? ' is-conflict' : '');
+    html += '<div class="' + cls + '">';
+    html += '<div class="rbm-cal-date"><span class="rbm-cal-date-num">' + c.dayNum + '</span>'
+      + (hasSameShopMulti ? '<span class="badge bg-warning text-dark" style="font-size:9px;padding:1px 4px;">多台</span>' : '')
+      + '</div>';
+    for (var j = 0; j < list.length; j++) {
+      var ev = list[j];
+      var evCls = 'rbm-cal-ev';
+      if (ev.source === 'V2_APPROVAL') evCls += ' ev-approval';
+      else if (ev.source === 'V2_CONFIRMED' || ev.source === 'V2_SCHEDULED') evCls += ' ev-v2';
+      else if (ev.isMinor) evCls += ' ev-minor';
+      else if (ev.workshop === 'TB2') evCls += ' ev-tb2';
+      else evCls += ' ev-tb1';
+      var isCont = ev.startDate !== c.ymd;
+      var label = (isCont ? '↪' : '') + ev.machine + ' ' + ev.duration + 'h';
+      var title = ev.workshop + ' · ' + ev.machine + ' (' + ev.windowText + ' · ' + ev.sourceLabel + ')';
+      html += '<div class="' + evCls + '" data-evid="' + escRbmHtml(ev.eventId) + '" title="' + escRbmHtml(title) + '">' + escRbmHtml(label) + '</div>';
+    }
+    html += '</div>';
+  }
+  $('#rbmCalendarGrid').html(html);
+}
+
+function rbmShowCalendarEventDetail_(eventId) {
+  var events = (rbmState.data && rbmState.data.scheduleCalendar) || [];
+  var ev = null;
+  for (var i = 0; i < events.length; i++) {
+    if (events[i].eventId === eventId) { ev = events[i]; break; }
+  }
+  if (!ev) return;
+  var rows = [
+    ['车间', ev.workshop || '-'],
+    ['机台/资产号', ev.machine || '-'],
+    ['状态来源', ev.sourceLabel || '-'],
+    ['停机窗口', (ev.windowText || '-') + '（占 ' + (ev.spanDays || 1) + ' 天）'],
+    ['保养时长', (ev.duration || '-') + ' h'],
+    ['机型 / 类型', [ev.strategyType, ev.pmType].filter(Boolean).join(' / ') || '-']
+  ];
+  if (ev.moldCode) rows.push(['配套模具', ev.moldCode]);
+  if (ev.selectedMachines) rows.push(['包含机台', ev.selectedMachines]);
+  if (ev.roundId) rows.push(['RBM轮次ID', ev.roundId]);
+  var body = '<table class="table table-sm table-bordered text-start mb-0 small">';
+  for (var r = 0; r < rows.length; r++) {
+    body += '<tr><th class="bg-light" style="width:96px;">' + escRbmHtml(rows[r][0]) + '</th><td class="mono">' + escRbmHtml(rows[r][1]) + '</td></tr>';
+  }
+  body += '</table>';
+  Swal.fire({ title: ev.machine + ' 保养明细', html: body, confirmButtonColor: '#E60012', confirmButtonText: '关闭' });
+}
+
+function rbmRenderConfirmMiniCalendar_(workshop, activeWindow, overlapDateMap, includeMinor, excludeRoundId) {
+  var y = rbmState.cfCalYear;
+  var m = rbmState.cfCalMonth;
+  $('#cfCalMonthLabel').text(y + '年' + String(m).padStart(2, '0') + '月');
+
+  var events = (rbmState.data && rbmState.data.scheduleCalendar) || [];
+  var byDate = rbmGroupEventsByDate_(events, workshop, includeMinor, excludeRoundId);
+  var today = rbmTodayLocalYmd_();
+  var selectedSet = {};
+  if (activeWindow && activeWindow.occupiedDates) {
+    for (var k = 0; k < activeWindow.occupiedDates.length; k++) {
+      selectedSet[activeWindow.occupiedDates[k]] = true;
+    }
+  }
+
+  var cells = rbmBuildMonthCells_(y, m);
+  var dows = ['一', '二', '三', '四', '五', '六', '日'];
+  var html = '';
+  for (var h = 0; h < dows.length; h++) {
+    html += '<div class="cf-mini-head">' + dows[h] + '</div>';
+  }
+  for (var i = 0; i < cells.length; i++) {
+    var c = cells[i];
+    var list = byDate[c.ymd] || [];
+    var isSel = !!selectedSet[c.ymd];
+    var isOv = isSel && !!overlapDateMap[c.ymd];
+    var cls = 'cf-cal-day'
+      + (c.inMonth ? '' : ' is-outside')
+      + (c.ymd === today ? ' is-today' : '')
+      + (isOv ? ' is-selected-overlap' : (isSel ? ' is-selected' : ''));
+    html += '<div class="' + cls + '" data-ymd="' + escRbmHtml(c.ymd) + '">';
+    html += '<div class="cf-cal-daynum"><span>' + c.dayNum + '</span>'
+      + (isSel ? '<span class="' + (isOv ? 'text-danger' : 'text-primary') + '">●</span>' : '')
+      + '</div>';
+    var showMax = Math.min(list.length, 2);
+    for (var j = 0; j < showMax; j++) {
+      var ev = list[j];
+      var chipCls = 'cf-cal-chip';
+      if (ev.source === 'V2_APPROVAL') chipCls += ' chip-approval';
+      else if (ev.source === 'V2_CONFIRMED' || ev.source === 'V2_SCHEDULED') chipCls += ' chip-v2';
+      else if (ev.isMinor) chipCls += ' chip-minor';
+      else if (ev.workshop === 'TB2') chipCls += ' chip-tb2';
+      else chipCls += ' chip-pmplan';
+      var shortText = (ev.startDate !== c.ymd ? '↪' : '') + ev.machine + ' ' + ev.duration + 'h';
+      var title = ev.machine + ' · ' + ev.windowText + ' · ' + ev.sourceLabel;
+      html += '<div class="' + chipCls + '" title="' + escRbmHtml(title) + '">' + escRbmHtml(shortText) + '</div>';
+    }
+    if (list.length > 2) {
+      html += '<div class="cf-cal-more">+' + (list.length - 2) + ' 项</div>';
+    }
+    html += '</div>';
+  }
+  $('#cfMiniCalendar').html(html);
+}
+
 // ==================== Modal 交互逻辑 ====================
 
 function rbmOpenConfirmModal_(roundId) {
@@ -572,13 +846,21 @@ function rbmOpenConfirmModal_(roundId) {
 
   $('#cfReason').val('');
   $('#cfManagerDirectApprove').prop('checked', false);
+
+  var today = rbmTodayLocalYmd_();
+  var anchorDate = it.adjustDate || (it.planDate && it.planDate >= today ? it.planDate : today);
+  var ap = String(anchorDate).split('-');
+  if (ap.length === 3) {
+    rbmState.cfCalYear = Number(ap[0]);
+    rbmState.cfCalMonth = Number(ap[1]);
+  }
   rbmUpdateConfirmLivePreview_();
 
   var modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('confirmModal'));
   modal.show();
 }
 
-function rbmUpdateConfirmLivePreview_() {
+function rbmUpdateConfirmLivePreview_(syncMonth) {
   var it = rbmState.currentRound;
   if (!it) return;
   var u = rbmState.user || {};
@@ -587,6 +869,13 @@ function rbmUpdateConfirmLivePreview_() {
 
   $('#cfAdjustDate').prop('disabled', needAdj !== '是');
   var targetDate = needAdj === '是' ? $('#cfAdjustDate').val() : (needAdj === '否' ? it.planDate : '');
+  if (syncMonth && targetDate) {
+    var tp = String(targetDate).split('-');
+    if (tp.length === 3) {
+      rbmState.cfCalYear = Number(tp[0]);
+      rbmState.cfCalMonth = Number(tp[1]);
+    }
+  }
 
   var warnings = [];
   if (needAdj && targetDate && it.d0) {
@@ -612,6 +901,49 @@ function rbmUpdateConfirmLivePreview_() {
     else if (adjScale === '改小轮') effDur = it.minorDur;
   }
   $('#cfEffDurPreview').text((it.recommendedDur || '-') + 'h' + (effDur !== it.recommendedDur ? (' → ' + effDur + 'h') : ''));
+
+  // 同车间排程占用实时检查（早班 08:00 连续小时）
+  var includeMinor = $('#cfIncludeMinor').prop('checked');
+  var calEvents = (rbmState.data && rbmState.data.scheduleCalendar) || [];
+  var ovRes = targetDate
+    ? rbmFindOverlapsLocal_(calEvents, it.workshop, targetDate, effDur || 8, it.roundId, includeMinor)
+    : { window: null, overlaps: [] };
+  var overlapDateMap = {};
+  if (ovRes.window) {
+    $('#cfWindowPreview').html(
+      '<span class="badge ' + (it.workshop === 'TB2' ? 'badge-ws-tb2' : 'badge-ws-tb1') + ' me-1">' + escRbmHtml(it.workshop || '-') + '</span>'
+      + '<span class="mono fw-semibold text-dark">' + escRbmHtml(ovRes.window.windowText) + '</span>'
+      + ' <span class="text-muted">(' + escRbmHtml(ovRes.window.duration) + 'h / 占' + escRbmHtml(ovRes.window.spanDays) + '天)</span>'
+    );
+    if (ovRes.overlaps.length === 0) {
+      $('#cfOverlapBox').html(
+        '<div class="alert alert-success py-1 px-2 mb-0 small"><i class="bi bi-check-circle me-1"></i>'
+        + '<strong>可排：</strong>' + escRbmHtml(it.workshop) + ' 在该停机窗口内无其他' + (includeMinor ? '' : '主设备') + '保养重叠。</div>'
+      );
+    } else {
+      var ovHtml = '<div class="alert alert-warning py-1 px-2 mb-0 small">'
+        + '<i class="bi bi-exclamation-triangle-fill me-1"></i>'
+        + '<strong>提醒：</strong>' + escRbmHtml(it.workshop) + ' 该窗口与 <strong>' + ovRes.overlaps.length + '</strong> 项保养时间重叠（不拦截提交，请确认资源是否可并排）：'
+        + '<ul class="mb-0 mt-1 ps-3">';
+      for (var o = 0; o < ovRes.overlaps.length; o++) {
+        var ev = ovRes.overlaps[o];
+        var od = ev.occupiedDates || [ev.startDate];
+        for (var odi = 0; odi < od.length; odi++) overlapDateMap[od[odi]] = true;
+        ovHtml += '<li><strong class="mono">' + escRbmHtml(ev.machine) + '</strong> '
+          + escRbmHtml(ev.duration) + 'h（<span class="mono">' + escRbmHtml(ev.windowText) + '</span>）'
+          + ' <span class="badge bg-light text-dark border">' + escRbmHtml(ev.sourceLabel) + '</span></li>';
+      }
+      ovHtml += '</ul></div>';
+      $('#cfOverlapBox').html(ovHtml);
+    }
+  } else {
+    $('#cfWindowPreview').html(
+      '<span class="badge ' + (it.workshop === 'TB2' ? 'badge-ws-tb2' : 'badge-ws-tb1') + ' me-1">' + escRbmHtml(it.workshop || '-') + '</span>'
+      + '<span class="text-muted">点击下方日历日期或选择调整日期，自动检查重叠</span>'
+    );
+    $('#cfOverlapBox').empty();
+  }
+  rbmRenderConfirmMiniCalendar_(it.workshop, ovRes.window, overlapDateMap, includeMinor, it.roundId);
 
   if (adjScale === '改小轮' && it.consecutiveSmallRisk) {
     warnings.push('将形成连续 2 轮小轮，须经理审批');
@@ -940,7 +1272,51 @@ $(function () {
   });
 
   // 弹窗联动与提交
-  $('input[name="cfNeedAdjust"], #cfAdjustDate, #cfAdjustScale').on('change input', rbmUpdateConfirmLivePreview_);
+  $('input[name="cfNeedAdjust"], #cfAdjustScale, #cfIncludeMinor').on('change input', function () {
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#cfAdjustDate').on('change input', function () {
+    rbmUpdateConfirmLivePreview_(true);
+  });
+  $('#btnCfCalPrev').on('click', function () {
+    var prev = rbmShiftMonth_(rbmState.cfCalYear, rbmState.cfCalMonth, -1);
+    rbmState.cfCalYear = prev.year; rbmState.cfCalMonth = prev.month;
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#btnCfCalNext').on('click', function () {
+    var next = rbmShiftMonth_(rbmState.cfCalYear, rbmState.cfCalMonth, 1);
+    rbmState.cfCalYear = next.year; rbmState.cfCalMonth = next.month;
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $(document).on('click', '.cf-cal-day', function () {
+    var ymd = String($(this).data('ymd') || '');
+    if (!ymd) return;
+    $('#cfAdjYes').prop('checked', true);
+    $('#cfAdjustDate').prop('disabled', false).val(ymd);
+    rbmUpdateConfirmLivePreview_(true);
+  });
+
+  // 排程日历页签联动
+  $('#btnCalPrevMonth').on('click', function () {
+    var prev = rbmShiftMonth_(rbmState.calYear, rbmState.calMonth, -1);
+    rbmState.calYear = prev.year; rbmState.calMonth = prev.month;
+    rbmRenderCalendarTab_();
+  });
+  $('#btnCalNextMonth').on('click', function () {
+    var next = rbmShiftMonth_(rbmState.calYear, rbmState.calMonth, 1);
+    rbmState.calYear = next.year; rbmState.calMonth = next.month;
+    rbmRenderCalendarTab_();
+  });
+  $('#btnCalToday').on('click', function () {
+    var now = new Date();
+    rbmState.calYear = now.getFullYear(); rbmState.calMonth = now.getMonth() + 1;
+    rbmRenderCalendarTab_();
+  });
+  $('#fCalWs, #fCalIncludeMinor').on('change', rbmRenderCalendarTab_);
+  $(document).on('click', '.rbm-cal-ev', function () {
+    rbmShowCalendarEventDetail_(String($(this).data('evid') || ''));
+  });
+
   $('#btnSubmitConfirm').on('click', rbmSubmitConfirm_);
   $('#btnSubmitApproval').on('click', rbmSubmitApproval_);
   $('#btnSubmitCancel').on('click', rbmSubmitCancel_);

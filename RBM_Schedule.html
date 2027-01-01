@@ -128,6 +128,74 @@
       border-radius:6px; padding:24px; margin-top:40px; max-width:640px; margin-left:auto; margin-right:auto;
     }
     .note-trunc { max-width:210px; white-space:normal; word-break:break-word; line-height:1.35; }
+
+    /* 排程日历与弹窗挑档微型月历 */
+    .rbm-cal-wrap { padding:10px 14px 14px 14px; }
+    .rbm-cal-grid {
+      display:grid; grid-template-columns:repeat(7, minmax(0, 1fr));
+      border-top:1px solid #dee2e6; border-left:1px solid #dee2e6; background:#fff;
+    }
+    .rbm-cal-head {
+      background:#f1f3f5; color:#495057; font-size:12px; font-weight:600;
+      text-align:center; padding:6px 4px; border-right:1px solid #dee2e6; border-bottom:1px solid #dee2e6;
+    }
+    .rbm-cal-cell {
+      min-height:92px; padding:4px 5px; border-right:1px solid #dee2e6; border-bottom:1px solid #dee2e6;
+      background:#fff; display:flex; flex-direction:column; gap:3px; overflow:hidden;
+    }
+    .rbm-cal-cell.is-outside { background:#f8f9fa; color:#adb5bd; }
+    .rbm-cal-cell.is-today { background:#fffdf0; }
+    .rbm-cal-cell.is-conflict { border-left:3px solid #fd7e14; background:#fffaf0; }
+    .rbm-cal-date {
+      font-size:11px; font-weight:600; display:flex; align-items:center; justify-content:space-between; color:#495057;
+    }
+    .rbm-cal-cell.is-today .rbm-cal-date-num {
+      background:#E60012; color:#fff; border-radius:10px; padding:0 5px; line-height:16px;
+    }
+    .rbm-cal-ev {
+      font-size:10.5px; line-height:1.25; padding:2px 4px; border-radius:3px; cursor:pointer;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border:1px solid transparent;
+    }
+    .rbm-cal-ev:hover { filter:brightness(0.95); }
+    .rbm-cal-ev.ev-tb1 { background:#e7f5ff; color:#1864ab; border-color:#a5d8ff; }
+    .rbm-cal-ev.ev-tb2 { background:#fff3bf; color:#b45309; border-color:#ffd8a8; }
+    .rbm-cal-ev.ev-v2 { border-style:dashed; border-width:1px; background:#f3f0ff; color:#5f3dc4; border-color:#9775fa; }
+    .rbm-cal-ev.ev-approval { border-style:dashed; border-width:1px; background:#ffe3e3; color:#c92a2a; border-color:#fa5252; }
+    .rbm-cal-ev.ev-minor { background:#f1f3f5; color:#495057; border-color:#ced4da; }
+    .rbm-cal-legend { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:11px; color:#495057; }
+    .rbm-cal-dot { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:3px; vertical-align:middle; }
+
+    .cf-check-panel {
+      background:#f8f9fa; border:1px solid #dee2e6; border-radius:6px; padding:8px 10px;
+    }
+    .cf-mini-grid {
+      display:grid; grid-template-columns:repeat(7, minmax(0, 1fr));
+      border-top:1px solid #dee2e6; border-left:1px solid #dee2e6; background:#fff; margin-top:6px;
+    }
+    .cf-mini-head {
+      background:#e9ecef; color:#495057; font-size:10.5px; font-weight:600; text-align:center;
+      padding:3px 2px; border-right:1px solid #dee2e6; border-bottom:1px solid #dee2e6;
+    }
+    .cf-cal-day {
+      min-height:46px; padding:2px 3px; border-right:1px solid #dee2e6; border-bottom:1px solid #dee2e6;
+      cursor:pointer; display:flex; flex-direction:column; gap:1px; transition:background .1s ease;
+    }
+    .cf-cal-day:hover { background:#f1f3f5; }
+    .cf-cal-day.is-outside { background:#f8f9fa; color:#adb5bd; }
+    .cf-cal-day.is-today .cf-cal-daynum { color:#E60012; font-weight:700; }
+    .cf-cal-day.is-selected { background:#e7f5ff; box-shadow:inset 0 0 0 1.5px #1971c2; }
+    .cf-cal-day.is-selected-overlap { background:#fff3bf; box-shadow:inset 0 0 0 1.5px #e67700; }
+    .cf-cal-daynum { font-size:10px; font-weight:600; color:#495057; display:flex; justify-content:space-between; }
+    .cf-cal-chip {
+      font-size:9.5px; line-height:1.15; padding:1px 3px; border-radius:2px;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+    .cf-cal-chip.chip-pmplan { background:#e7f5ff; color:#1864ab; }
+    .cf-cal-chip.chip-tb2 { background:#fff3bf; color:#b45309; }
+    .cf-cal-chip.chip-v2 { background:#f3f0ff; color:#5f3dc4; border:1px dashed #9775fa; }
+    .cf-cal-chip.chip-approval { background:#ffe3e3; color:#c92a2a; border:1px dashed #fa5252; }
+    .cf-cal-chip.chip-minor { background:#e9ecef; color:#495057; }
+    .cf-cal-more { font-size:9px; color:#868e96; line-height:1.1; }
   </style>
 </head>
 <body>
@@ -232,6 +300,11 @@
           <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-status-btn" data-bs-toggle="tab" data-bs-target="#tab-status" type="button" role="tab">
               设备实时状态 <span class="badge bg-light text-dark border ms-1" id="badgeStatusTab">0</span>
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-calendar-btn" data-bs-toggle="tab" data-bs-target="#tab-calendar" type="button" role="tab">
+              <i class="bi bi-calendar3 me-1"></i>排程日历 <span class="badge bg-info text-dark ms-1" id="badgeCalendarTab">0</span>
             </button>
           </li>
         </ul>
@@ -448,6 +521,43 @@
               </table>
             </div>
           </div>
+
+          <!-- Tab 5: 排程日历 -->
+          <div class="tab-pane fade" id="tab-calendar" role="tabpanel">
+            <div class="filter-strip">
+              <div class="filter-left align-items-center">
+                <div class="btn-group btn-group-sm" role="group">
+                  <button type="button" class="btn btn-outline-secondary" id="btnCalPrevMonth" title="上个月"><i class="bi bi-chevron-left"></i></button>
+                  <button type="button" class="btn btn-outline-secondary fw-semibold" id="calMonthLabel" style="min-width:110px;" disabled>-</button>
+                  <button type="button" class="btn btn-outline-secondary" id="btnCalNextMonth" title="下个月"><i class="bi bi-chevron-right"></i></button>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="btnCalToday">本月</button>
+                <div class="filter-box">
+                  <label for="fCalWs">车间</label>
+                  <select id="fCalWs" class="form-select form-select-sm">
+                    <option value="ALL">全部车间</option>
+                    <option value="TB1">TB1</option>
+                    <option value="TB2">TB2</option>
+                  </select>
+                </div>
+                <div class="form-check mt-3 ms-1">
+                  <input class="form-check-input" type="checkbox" id="fCalIncludeMinor">
+                  <label class="form-check-label small" for="fCalIncludeMinor">含 ≤2h 微保养（打印机/双周保）</label>
+                </div>
+              </div>
+              <div class="rbm-cal-legend">
+                <span><i class="rbm-cal-dot" style="background:#e7f5ff;border:1px solid #a5d8ff;"></i>TB1</span>
+                <span><i class="rbm-cal-dot" style="background:#fff3bf;border:1px solid #ffd8a8;"></i>TB2</span>
+                <span><i class="rbm-cal-dot" style="background:#f3f0ff;border:1px dashed #9775fa;"></i>待同步</span>
+                <span><i class="rbm-cal-dot" style="background:#ffe3e3;border:1px dashed #fa5252;"></i>待审批</span>
+                <span class="text-muted small">按早班 08:00 连续小时展平 · 点击条目查看明细</span>
+              </div>
+            </div>
+            <div id="calendarWarningBox" class="alert alert-warning py-1 px-3 mx-3 mt-2 mb-0 small d-none"></div>
+            <div class="rbm-cal-wrap">
+              <div id="rbmCalendarGrid" class="rbm-cal-grid"></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -516,6 +626,32 @@
               <div class="alert alert-warning py-2 px-3 mb-0 small">
                 <i class="bi bi-shield-exclamation me-1"></i>
                 <strong id="cfApprovalWarnText"></strong>
+              </div>
+            </div>
+
+            <div class="col-12">
+              <div class="cf-check-panel" id="cfScheduleCheckPanel">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                  <div class="small">
+                    <i class="bi bi-calendar-week text-danger me-1"></i>
+                    <strong>同车间排程占用 &amp; 快速挑档</strong>
+                    <span class="ms-1 text-muted" id="cfWindowPreview">请选择日期后计算停机窗口</span>
+                  </div>
+                  <div class="d-flex align-items-center gap-2">
+                    <div class="form-check mb-0">
+                      <input class="form-check-input" type="checkbox" id="cfIncludeMinor">
+                      <label class="form-check-label" style="font-size:11px;" for="cfIncludeMinor">含≤2h微保养</label>
+                    </div>
+                    <div class="btn-group btn-group-sm" role="group">
+                      <button type="button" class="btn btn-outline-secondary py-0 px-2" id="btnCfCalPrev"><i class="bi bi-chevron-left"></i></button>
+                      <button type="button" class="btn btn-outline-secondary py-0 px-2 fw-semibold" id="cfCalMonthLabel" style="min-width:86px;font-size:11px;" disabled>-</button>
+                      <button type="button" class="btn btn-outline-secondary py-0 px-2" id="btnCfCalNext"><i class="bi bi-chevron-right"></i></button>
+                    </div>
+                  </div>
+                </div>
+                <div id="cfOverlapBox" class="mt-2 small"></div>
+                <div id="cfMiniCalendar" class="cf-mini-grid"></div>
+                <div class="text-muted mt-1" style="font-size:10.5px;">点击任意日期格即可自动填入「调整日期」。同一车间允许并排，出现时间重叠时仅做黄色提醒、不拦截提交。</div>
               </div>
             </div>
 

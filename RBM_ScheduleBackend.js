@@ -107,6 +107,332 @@ function rbmWebTodayYmd_() {
   return rbmWebParseYmd_(new Date());
 }
 
+function rbmWebAddDaysYmd_(ymd, deltaDays) {
+  var dt = rbmWebYmdToUtc_(ymd);
+  if (!dt) return '';
+  dt.setUTCDate(dt.getUTCDate() + Number(deltaDays || 0));
+  return dt.getUTCFullYear() + '-' + rbmWebPad2_(dt.getUTCMonth() + 1) + '-' + rbmWebPad2_(dt.getUTCDate());
+}
+
+function rbmWebParseTimeMinutes_(timeVal) {
+  if (timeVal instanceof Date && !isNaN(timeVal.getTime())) {
+    if (typeof Utilities !== 'undefined' && Utilities.formatDate) {
+      var hm = Utilities.formatDate(timeVal, 'Asia/Shanghai', 'HH:mm');
+      var pd = hm.split(':');
+      return Number(pd[0]) * 60 + Number(pd[1]);
+    }
+    return timeVal.getHours() * 60 + timeVal.getMinutes();
+  }
+  var s = String(timeVal || '').trim();
+  if (!s) return 480;
+  var m = s.match(/(\d{1,2}):(\d{2})/);
+  if (!m) return 480;
+  var hh = Number(m[1]);
+  var mm = Number(m[2]);
+  if (isNaN(hh) || isNaN(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return 480;
+  return hh * 60 + mm;
+}
+
+function rbmWebFormatMinutesHm_(totalMins) {
+  var mins = ((Math.round(totalMins) % 1440) + 1440) % 1440;
+  return rbmWebPad2_(Math.floor(mins / 60)) + ':' + rbmWebPad2_(mins % 60);
+}
+
+/**
+ * 按连续运行小时计算保养停机时间窗口（默认早班 08:00 开始）。
+ * 例如：8h -> 当天 08:00~16:00（占1天）；24h -> 当天 08:00 至次日 08:00（占1天，不阻塞次日 08:00）；
+ * 32h -> 当天 08:00 至次日 16:00（占2天）；80h -> 当天 08:00 至第4天 16:00（占4天）。
+ */
+function rbmWebComputePmWindow_(startDate, startTime, durationHours) {
+  var normDate = rbmWebParseYmd_(startDate);
+  if (!normDate) return null;
+  var baseUtc = rbmWebYmdToUtc_(normDate);
+  if (!baseUtc) return null;
+  var baseMs = baseUtc.getTime();
+  var startMins = rbmWebParseTimeMinutes_(startTime);
+  var dur = Number(durationHours);
+  if (isNaN(dur) || dur <= 0) dur = 8;
+
+  var startMs = baseMs + startMins * 60000;
+  var endMs = startMs + dur * 3600000;
+  var endDt = new Date(endMs);
+  var endDate = endDt.getUTCFullYear() + '-' + rbmWebPad2_(endDt.getUTCMonth() + 1) + '-' + rbmWebPad2_(endDt.getUTCDate());
+  var startHm = rbmWebFormatMinutesHm_(startMins);
+  var endHm = rbmWebPad2_(endDt.getUTCHours()) + ':' + rbmWebPad2_(endDt.getUTCMinutes());
+
+  var occupiedDates = [];
+  var kStart = startMins < 480 ? -1 : 0;
+  for (var k = kStart; k <= 30; k++) {
+    var dayStartMs = baseMs + k * 86400000 + 480 * 60000;
+    var dayEndMs = dayStartMs + 86400000;
+    if (startMs < dayEndMs && dayStartMs < endMs) {
+      occupiedDates.push(rbmWebAddDaysYmd_(normDate, k));
+    }
+  }
+  if (occupiedDates.length === 0) occupiedDates.push(normDate);
+
+  var windowText = endDate === normDate
+    ? (normDate.slice(5) + ' ' + startHm + '~' + endHm)
+    : (normDate.slice(5) + ' ' + startHm + ' ~ ' + endDate.slice(5) + ' ' + endHm);
+
+  return {
+    startDate: normDate,
+    startTime: startHm,
+    endDate: endDate,
+    endTime: endHm,
+    duration: dur,
+    startMs: startMs,
+    endMs: endMs,
+    occupiedDates: occupiedDates,
+    spanDays: occupiedDates.length,
+    windowText: windowText
+  };
+}
+
+/**
+ * 解析 PmPlan 车间页签（TB1 INJ / TB2 INJ）为统一排程事件列表。
+ * 规则：排除状态含「取消」的行；同车间同日期配套模具行折回主机项避免重复计数；
+ * dur <= 2 或 S1DP / UV 标记为 isMinor: true。
+ */
+function rbmWebParsePmPlanEvents_(sheetValues, workshop, windowStartYmd, windowEndYmd) {
+  if (!sheetValues || sheetValues.length <= 1) return [];
+  var h = rbmWebHeaderMap_(sheetValues[0]);
+  var iDate = h['开始日期'];
+  var iTime = h['开始时间'];
+  var iAem = h['AEM #'];
+  var iDur = h['保养时间'];
+  var iPmType = h['保养类型'];
+  var iModel = h['机型'];
+  var iCat = h['类别'];
+  var iStatus = h['状态'];
+  var iSel = h['选择机台'];
+  if (iDate === undefined || iAem === undefined) return [];
+
+  var ws = String(workshop || '').trim().toUpperCase();
+  var hostsByDate = {};
+  var hostItems = [];
+  var moldItems = [];
+
+  for (var i = 1; i < sheetValues.length; i++) {
+    var r = sheetValues[i];
+    if (!r) continue;
+    var status = iStatus !== undefined ? String(r[iStatus] || '').trim() : '';
+    if (status.indexOf('取消') !== -1) continue;
+
+    var startDate = rbmWebParseYmd_(r[iDate]);
+    var aem = String(r[iAem] || '').trim();
+    if (!startDate || !aem) continue;
+
+    var startTimeVal = iTime !== undefined ? r[iTime] : '08:00:00';
+    var durRaw = iDur !== undefined ? Number(r[iDur] || 0) : 0;
+    var dur = (!isNaN(durRaw) && durRaw > 0) ? durRaw : 8;
+    var win = rbmWebComputePmWindow_(startDate, startTimeVal, dur);
+    if (!win) continue;
+
+    if (windowEndYmd && startDate > windowEndYmd) continue;
+    if (windowStartYmd && win.endDate < windowStartYmd) continue;
+
+    var model = iModel !== undefined ? String(r[iModel] || '').trim() : '';
+    var pmType = iPmType !== undefined ? String(r[iPmType] || '').trim() : '';
+    var cat = iCat !== undefined ? String(r[iCat] || '').trim() : '';
+    var sel = iSel !== undefined ? String(r[iSel] || '').trim() : '';
+    var isMold = model === 'Mod' || /^M[12]/i.test(aem);
+    var isMinor = (!isNaN(durRaw) && durRaw > 0 && durRaw <= 2) || /^S1DP/i.test(aem) || model.toUpperCase() === 'UV';
+
+    var ev = {
+      eventId: 'PMPLAN|' + ws + '|' + startDate + '|' + aem + '|' + (i + 1),
+      source: 'PMPLAN',
+      sourceLabel: '已入PmPlan',
+      workshop: ws,
+      machine: aem,
+      roundId: '',
+      level: '',
+      strategyType: model,
+      pmType: pmType || cat || '',
+      moldCode: '',
+      selectedMachines: sel,
+      startDate: win.startDate,
+      startTime: win.startTime,
+      endDate: win.endDate,
+      endTime: win.endTime,
+      duration: win.duration,
+      startMs: win.startMs,
+      endMs: win.endMs,
+      spanDays: win.spanDays,
+      occupiedDates: win.occupiedDates,
+      windowText: win.windowText,
+      isMinor: isMinor,
+      needsApproval: false
+    };
+
+    if (isMold) {
+      moldItems.push(ev);
+    } else {
+      hostItems.push(ev);
+      if (!hostsByDate[startDate]) hostsByDate[startDate] = [];
+      hostsByDate[startDate].push(ev);
+    }
+  }
+
+  var standaloneMolds = [];
+  for (var m = 0; m < moldItems.length; m++) {
+    var mold = moldItems[m];
+    var sameDayHosts = hostsByDate[mold.startDate];
+    if (sameDayHosts && sameDayHosts.length > 0) {
+      var targetHost = null;
+      for (var hIdx = 0; hIdx < sameDayHosts.length; hIdx++) {
+        if (sameDayHosts[hIdx].duration === mold.duration && !sameDayHosts[hIdx].moldCode) {
+          targetHost = sameDayHosts[hIdx];
+          break;
+        }
+      }
+      if (!targetHost) {
+        for (var hIdx2 = 0; hIdx2 < sameDayHosts.length; hIdx2++) {
+          if (sameDayHosts[hIdx2].duration === mold.duration) {
+            targetHost = sameDayHosts[hIdx2];
+            break;
+          }
+        }
+      }
+      if (!targetHost) targetHost = sameDayHosts[0];
+      targetHost.moldCode = targetHost.moldCode
+        ? (targetHost.moldCode + '/' + mold.machine)
+        : mold.machine;
+    } else {
+      standaloneMolds.push(mold);
+    }
+  }
+
+  return hostItems.concat(standaloneMolds);
+}
+
+/**
+ * 合并 PmPlan 事件与 V2 活跃排程（已填日期的待确认、已排程），按 workshop|machine|startDate 去重。
+ */
+function rbmWebBuildScheduleCalendar_(pmPlanEvents, pendingRounds, historyRounds) {
+  var events = [];
+  var byKey = {};
+
+  var baseList = pmPlanEvents || [];
+  for (var i = 0; i < baseList.length; i++) {
+    var copy = Object.assign({}, baseList[i], {
+      occupiedDates: (baseList[i].occupiedDates || []).slice()
+    });
+    events.push(copy);
+    var k = copy.workshop + '|' + copy.machine + '|' + copy.startDate;
+    if (!byKey[k]) byKey[k] = copy;
+  }
+
+  var activeRounds = [];
+  var pList = pendingRounds || [];
+  for (var p = 0; p < pList.length; p++) {
+    if (pList[p] && pList[p].targetDate) activeRounds.push(pList[p]);
+  }
+  var hList = historyRounds || [];
+  for (var h = 0; h < hList.length; h++) {
+    if (hList[h] && hList[h].status === '已排程' && (hList[h].targetDate || hList[h].planDate)) {
+      activeRounds.push(hList[h]);
+    }
+  }
+
+  for (var a = 0; a < activeRounds.length; a++) {
+    var it = activeRounds[a];
+    var startDate = rbmWebParseYmd_(it.targetDate || it.planDate);
+    var ws = String(it.workshop || '').trim().toUpperCase();
+    var machine = String(it.machine || '').trim();
+    if (!startDate || !ws || !machine) continue;
+
+    var key = ws + '|' + machine + '|' + startDate;
+    if (byKey[key]) {
+      var ex = byKey[key];
+      if (!ex.roundId) ex.roundId = it.roundId || '';
+      if (!ex.level) ex.level = it.level || '';
+      if (!ex.strategyType) ex.strategyType = it.strategyType || '';
+      if (it.hasPendingFlag) ex.needsApproval = true;
+      continue;
+    }
+
+    var dur = Number(it.effectiveDuration || it.recommendedDur || 8);
+    if (isNaN(dur) || dur <= 0) dur = 8;
+    var win = rbmWebComputePmWindow_(startDate, '08:00', dur);
+    if (!win) continue;
+
+    var src = 'V2_CONFIRMED';
+    var srcLabel = '已确认·待同步';
+    if (it.hasPendingFlag) {
+      src = 'V2_APPROVAL';
+      srcLabel = '待经理审批';
+    } else if (it.status === '已排程') {
+      src = 'V2_SCHEDULED';
+      srcLabel = 'V2已排程';
+    }
+
+    var ev = {
+      eventId: 'V2|' + (it.roundId || key),
+      source: src,
+      sourceLabel: srcLabel,
+      workshop: ws,
+      machine: machine,
+      roundId: it.roundId || '',
+      level: it.level || '',
+      strategyType: it.strategyType || '',
+      pmType: it.level || '',
+      moldCode: '',
+      selectedMachines: machine,
+      startDate: win.startDate,
+      startTime: win.startTime,
+      endDate: win.endDate,
+      endTime: win.endTime,
+      duration: win.duration,
+      startMs: win.startMs,
+      endMs: win.endMs,
+      spanDays: win.spanDays,
+      occupiedDates: win.occupiedDates,
+      windowText: win.windowText,
+      isMinor: false,
+      needsApproval: Boolean(it.hasPendingFlag)
+    };
+    events.push(ev);
+    byKey[key] = ev;
+  }
+
+  events.sort(function (x, y) {
+    if (x.startDate !== y.startDate) return x.startDate < y.startDate ? -1 : 1;
+    if (x.workshop !== y.workshop) return x.workshop < y.workshop ? -1 : 1;
+    if (y.duration !== x.duration) return y.duration - x.duration;
+    return x.machine < y.machine ? -1 : (x.machine > y.machine ? 1 : 0);
+  });
+
+  return events;
+}
+
+/**
+ * 按同车间精确双向时间区间查找与目标拟排窗口重叠的保养事件。
+ */
+function rbmWebFindScheduleOverlaps_(calendarEvents, query) {
+  var q = query || {};
+  var win = rbmWebComputePmWindow_(q.startDate, q.startTime || '08:00', q.duration || 8);
+  if (!win) return { window: null, overlaps: [] };
+
+  var ws = String(q.workshop || '').trim().toUpperCase();
+  var exRid = String(q.excludeRoundId || '').trim();
+  var includeMinor = Boolean(q.includeMinor);
+  var overlaps = [];
+
+  var list = calendarEvents || [];
+  for (var i = 0; i < list.length; i++) {
+    var ev = list[i];
+    if (!ev) continue;
+    if (ws && String(ev.workshop || '').trim().toUpperCase() !== ws) continue;
+    if (!includeMinor && ev.isMinor) continue;
+    if (exRid && ev.roundId && ev.roundId === exRid) continue;
+    if (win.startMs < ev.endMs && ev.startMs < win.endMs) {
+      overlaps.push(ev);
+    }
+  }
+  return { window: win, overlaps: overlaps };
+}
+
 function rbmWebCalcWeekNum_(ymd) {
   var dt = rbmWebYmdToUtc_(ymd);
   if (!dt) return '';
@@ -846,11 +1172,14 @@ function rbmWebBuildDashboardModel_(params) {
     };
   });
 
+  var scheduleCalendar = rbmWebBuildScheduleCalendar_(params.pmPlanEvents || [], pendingRounds, historyRounds);
+
   return {
     shadowMode: shadowMode,
     mailTestMode: mailTestMode,
     delayLimit: delayLimit,
     lastRun: lastRun,
+    calendarWarning: String(params.calendarWarning || ''),
     kpis: {
       pendingCount: pendingRounds.length,
       severeOverdueCount: severeOverdueCount,
@@ -866,7 +1195,8 @@ function rbmWebBuildDashboardModel_(params) {
     pendingRounds: pendingRounds,
     approvalRounds: approvalRounds,
     historyRounds: historyRounds,
-    devicesStatus: devicesStatus
+    devicesStatus: devicesStatus,
+    scheduleCalendar: scheduleCalendar
   };
 }
 
@@ -1428,12 +1758,35 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
     var ledgerRows = rbmWebParseLedger_(ss.getSheetByName(RBM_WEB_SHEETS.LEDGER).getDataRange().getDisplayValues());
     var lastRun = rbmWebReadLastLog_(ss);
 
+    var pmPlanEvents = [];
+    var calendarWarning = '';
+    if (cfg.PMPLAN_SS_ID) {
+      try {
+        var todayYmd = rbmWebTodayYmd_();
+        var winStart = rbmWebAddDaysYmd_(todayYmd, -35);
+        var winEnd = rbmWebAddDaysYmd_(todayYmd, 180);
+        var pmPlanSs = SpreadsheetApp.openById(cfg.PMPLAN_SS_ID);
+        var shopTabs = ['TB1', 'TB2'];
+        for (var stIdx = 0; stIdx < shopTabs.length; stIdx++) {
+          var shop = shopTabs[stIdx];
+          var pmSheet = pmPlanSs.getSheetByName(shop + ' INJ');
+          if (!pmSheet) continue;
+          var pmVals = pmSheet.getDataRange().getDisplayValues();
+          pmPlanEvents = pmPlanEvents.concat(rbmWebParsePmPlanEvents_(pmVals, shop, winStart, winEnd));
+        }
+      } catch (pmErr) {
+        calendarWarning = 'PmPlan 排程读取失败，日历暂仅显示 V2 台账数据：' + String(pmErr && pmErr.message || pmErr);
+      }
+    }
+
     var model = rbmWebBuildDashboardModel_({
       devices: devices,
       statusRows: statusRows,
       ledgerRows: ledgerRows,
       cfg: cfg,
-      lastRun: lastRun
+      lastRun: lastRun,
+      pmPlanEvents: pmPlanEvents,
+      calendarWarning: calendarWarning
     });
     model.ok = true;
     model.user = user;
@@ -1706,6 +2059,12 @@ if (typeof module !== 'undefined') {
     RBM_WEB_PROCESS_SHEETS: RBM_WEB_PROCESS_SHEETS,
     RBM_WEB_LEDGER_HEADERS: RBM_WEB_LEDGER_HEADERS,
     rbmWebParseYmd_: rbmWebParseYmd_,
+    rbmWebAddDaysYmd_: rbmWebAddDaysYmd_,
+    rbmWebParseTimeMinutes_: rbmWebParseTimeMinutes_,
+    rbmWebComputePmWindow_: rbmWebComputePmWindow_,
+    rbmWebParsePmPlanEvents_: rbmWebParsePmPlanEvents_,
+    rbmWebBuildScheduleCalendar_: rbmWebBuildScheduleCalendar_,
+    rbmWebFindScheduleOverlaps_: rbmWebFindScheduleOverlaps_,
     rbmWebDiffDays_: rbmWebDiffDays_,
     rbmWebCalcWeekNum_: rbmWebCalcWeekNum_,
     rbmWebGetWorkshop_: rbmWebGetWorkshop_,

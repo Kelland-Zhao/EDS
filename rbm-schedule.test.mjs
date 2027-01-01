@@ -368,6 +368,141 @@ describe('RBM_ScheduleBackend 排程确认、审批、取消与启用', () => {
   });
 });
 
+describe('排程日历与同车间重叠检查', () => {
+  it('按早班 08:00 连续小时正确推算停机窗口与跨天占用日期', () => {
+    const w2 = rbm.rbmWebComputePmWindow_('2027-01-04', '10:00:00', 2);
+    assert.equal(w2.windowText, '01-04 10:00~12:00');
+    assert.deepEqual(w2.occupiedDates, ['2027-01-04']);
+    assert.equal(w2.spanDays, 1);
+
+    const w8 = rbm.rbmWebComputePmWindow_('2027-01-08', '08:00:00', 8);
+    assert.equal(w8.windowText, '01-08 08:00~16:00');
+    assert.deepEqual(w8.occupiedDates, ['2027-01-08']);
+    assert.equal(w8.spanDays, 1);
+
+    // 24h 结束于次日 08:00，不占用次日
+    const w24 = rbm.rbmWebComputePmWindow_('2027-01-05', '08:00', 24);
+    assert.equal(w24.windowText, '01-05 08:00 ~ 01-06 08:00');
+    assert.deepEqual(w24.occupiedDates, ['2027-01-05']);
+    assert.equal(w24.spanDays, 1);
+
+    // 32h 结束于次日 16:00，占 2 天
+    const w32 = rbm.rbmWebComputePmWindow_('2027-01-08', '08:00:00', 32);
+    assert.equal(w32.windowText, '01-08 08:00 ~ 01-09 16:00');
+    assert.deepEqual(w32.occupiedDates, ['2027-01-08', '2027-01-09']);
+    assert.equal(w32.spanDays, 2);
+
+    const w60 = rbm.rbmWebComputePmWindow_('2027-01-10', '08:00:00', 60);
+    assert.equal(w60.spanDays, 3);
+    assert.equal(w60.endDate, '2027-01-12');
+
+    // 80h 结束于第 4 天 16:00，占 4 天
+    const w80 = rbm.rbmWebComputePmWindow_('2027-01-18', '08:00:00', 80);
+    assert.equal(w80.windowText, '01-18 08:00 ~ 01-21 16:00');
+    assert.deepEqual(w80.occupiedDates, ['2027-01-18', '2027-01-19', '2027-01-20', '2027-01-21']);
+    assert.equal(w80.spanDays, 4);
+  });
+
+  it('解析 PmPlan 排除取消行、折回配套模具行、标记 ≤2h/S1DP 微保养并按窗口裁剪', () => {
+    const header = ['周次', '车间', 'Process', '开始日期', '开始时间', 'AEM #', '保养时间', '保养类型', '机型', '类别', '设备类型1', '设备类型2', '自动化类型', '保养备注', '状态', 'SNP Remark', '延后日期', 'AddAmHand', 'AddAmAuto', 'ID', '选择机台'];
+    const makeRow = (dt, time, aem, dur, model, status = '', sel = '') => [
+      '', 'TB1', 'INJ', dt, time, aem, String(dur), 'PM', model, 'PM', '', '', '', '', status, '', '', '', '', '', sel
+    ];
+    const rows = [
+      header,
+      makeRow('2027-01-08', '08:00:00', 'H1HTA759', 32, 'HIM', '', 'H1HTA759/V2FTA459'),
+      makeRow('2027-01-08', '08:00:00', 'M1IM0082', 32, 'Mod', '', 'M1IM0082'),
+      makeRow('2027-01-10', '08:00:00', 'H1HTA760', 32, 'HIM', '取消', 'H1HTA760'),
+      makeRow('2027-01-11', '08:00:00', 'M1IM0099', 8, 'Mod', '', 'M1IM0099'),
+      makeRow('2027-01-12', '10:00:00', 'S1DP0002', 2, 'UV', '', 'S1DP0002'),
+      makeRow('2026-11-01', '08:00:00', 'H1HTA700', 8, 'HIM', '', 'H1HTA700'),
+      makeRow('2027-08-01', '08:00:00', 'H1HTA701', 8, 'HIM', '', 'H1HTA701')
+    ];
+
+    const parsed = rbm.rbmWebParsePmPlanEvents_(rows, 'TB1', '2026-12-01', '2027-06-30');
+    assert.equal(parsed.length, 3);
+    const h759 = parsed.find((e) => e.machine === 'H1HTA759');
+    assert.ok(h759);
+    assert.equal(h759.moldCode, 'M1IM0082');
+    assert.equal(h759.isMinor, false);
+    const soloMold = parsed.find((e) => e.machine === 'M1IM0099');
+    assert.ok(soloMold);
+    assert.equal(soloMold.isMinor, false);
+    const uv = parsed.find((e) => e.machine === 'S1DP0002');
+    assert.ok(uv);
+    assert.equal(uv.isMinor, true);
+  });
+
+  it('合并 PmPlan 与 V2 台账去重，并正确叠加待同步/待审批项', () => {
+    const pmHeader = ['开始日期', '开始时间', 'AEM #', '保养时间', '机型', '状态'];
+    const pmEvents = rbm.rbmWebParsePmPlanEvents_([
+      pmHeader,
+      ['2027-01-08', '08:00:00', 'H1HTA759', '32', 'HIM', '']
+    ], 'TB1', '2026-12-01', '2027-06-30');
+
+    const pendingRounds = [
+      { roundId: 'H1FCS005_R3', workshop: 'TB1', machine: 'H1FCS005', targetDate: '2027-01-12', effectiveDuration: 32, level: '常规保养', strategyType: 'FCS & ENG', hasPendingFlag: false, status: '待确认' },
+      { roundId: 'H1FCS006_R2', workshop: 'TB1', machine: 'H1FCS006', targetDate: '2027-01-15', effectiveDuration: 80, level: '常规保养', strategyType: 'FCS & ENG', hasPendingFlag: true, status: '待确认' },
+      { roundId: 'H1FCS007_R1', workshop: 'TB1', machine: 'H1FCS007', targetDate: '', effectiveDuration: 32, level: '常规保养', strategyType: 'FCS & ENG', hasPendingFlag: false, status: '待确认' }
+    ];
+    const historyRounds = [
+      { roundId: 'H1HTA759_R4', workshop: 'TB1', machine: 'H1HTA759', targetDate: '2027-01-08', effectiveDuration: 32, level: '常规保养', strategyType: '3AX', hasPendingFlag: false, status: '已排程' }
+    ];
+
+    const cal = rbm.rbmWebBuildScheduleCalendar_(pmEvents, pendingRounds, historyRounds);
+    assert.equal(cal.length, 3);
+    const h759 = cal.find((e) => e.machine === 'H1HTA759');
+    assert.equal(h759.source, 'PMPLAN');
+    assert.equal(h759.roundId, 'H1HTA759_R4');
+    assert.equal(cal.find((e) => e.machine === 'H1FCS005').sourceLabel, '已确认·待同步');
+    assert.equal(cal.find((e) => e.machine === 'H1FCS006').sourceLabel, '待经理审批');
+  });
+
+  it('精确执行同车间双向跨天重叠检查、排除自身与微保养开关', () => {
+    const pmHeader = ['开始日期', '开始时间', 'AEM #', '保养时间', '机型', '状态'];
+    const tb1Events = rbm.rbmWebParsePmPlanEvents_([
+      pmHeader,
+      ['2027-01-08', '08:00:00', 'H1HTA759', '32', 'HIM', ''], // 01-08 08:00 ~ 01-09 16:00
+      ['2027-01-05', '08:00:00', 'H1HTA761', '24', 'HIM', ''], // 01-05 08:00 ~ 01-06 08:00
+      ['2027-01-18', '08:00:00', 'E0EN0016', '80', 'ENG', ''], // 01-18 08:00 ~ 01-21 16:00
+      ['2027-01-12', '10:00:00', 'S1DP0002', '2', 'UV', '']
+    ], 'TB1', '2026-12-01', '2027-06-30');
+    const tb2Events = rbm.rbmWebParsePmPlanEvents_([
+      pmHeader,
+      ['2027-01-08', '08:00:00', 'H2HTA360', '32', 'HIM', '']
+    ], 'TB2', '2026-12-01', '2027-06-30');
+    const cal = rbm.rbmWebBuildScheduleCalendar_(
+      tb1Events.concat(tb2Events),
+      [{ roundId: 'SELF_R1', workshop: 'TB1', machine: 'H1FCS005', targetDate: '2027-01-25', effectiveDuration: 32, status: '待确认', hasPendingFlag: false }],
+      []
+    );
+
+    // TB1 32h(01-08) 撞 01-09，不撞 01-10，也不撞 TB2
+    const ov19 = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-09', duration: 8 });
+    assert.deepEqual(ov19.overlaps.map((e) => e.machine), ['H1HTA759']);
+    const ov110 = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-10', duration: 8 });
+    assert.equal(ov110.overlaps.length, 0);
+
+    // TB1 24h(01-05) 不撞 01-06 08:00
+    const ov106 = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-06', duration: 8 });
+    assert.equal(ov106.overlaps.length, 0);
+
+    // 反向跨天：01-15 排 80h（至 01-18 16:00）撞上 01-18 E0EN0016
+    const ovRev = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-15', duration: 80 });
+    assert.deepEqual(ovRev.overlaps.map((e) => e.machine), ['E0EN0016']);
+
+    // 排除自身
+    const ovSelf = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-25', duration: 32, excludeRoundId: 'SELF_R1' });
+    assert.equal(ovSelf.overlaps.length, 0);
+
+    // 微保养默认忽略，勾选 includeMinor 才纳入
+    const ovMinorOff = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-12', duration: 8, includeMinor: false });
+    assert.equal(ovMinorOff.overlaps.length, 0);
+    const ovMinorOn = rbm.rbmWebFindScheduleOverlaps_(cal, { workshop: 'TB1', startDate: '2027-01-12', duration: 8, includeMinor: true });
+    assert.deepEqual(ovMinorOn.overlaps.map((e) => e.machine), ['S1DP0002']);
+  });
+});
+
 describe('前端脚本语法校验', () => {
   it('RBM_Schedule-js.html 可通过 vm.Script 语法解析', () => {
     const html = fs.readFileSync('./RBM_Schedule-js.html', 'utf8');
@@ -385,5 +520,15 @@ describe('前端脚本语法校验', () => {
     assert.match(html, /class="welcome-bar"/);
     assert.match(html, /id="name"/);
     assert.doesNotMatch(html, /rbm-topbar/);
+  });
+  it('RBM_Schedule.html 包含排程日历与弹窗占用检查关键元素', () => {
+    const html = fs.readFileSync('./RBM_Schedule.html', 'utf8');
+    for (const id of [
+      'tab-calendar-btn', 'tab-calendar', 'badgeCalendarTab',
+      'rbmCalendarGrid', 'fCalWs', 'fCalIncludeMinor',
+      'cfScheduleCheckPanel', 'cfWindowPreview', 'cfOverlapBox', 'cfMiniCalendar', 'cfIncludeMinor'
+    ]) {
+      assert.match(html, new RegExp(`id="${id}"`), `缺少元素 #${id}`);
+    }
   });
 });
