@@ -109,6 +109,32 @@ function readPMPlanFallback_(renderOption) {
   return renderOption === 'display' ? range.getDisplayValues() : range.getValues();
 }
 
+// 辅助读取草稿表 PmPlanNew 的「保养备注」（index 20），不影响 14 列 PM_PLAN_HEADERS 结构
+function getPMPlanNotesMap_() {
+  var map = {};
+  try {
+    var draftWs = SpreadsheetApp.openById(PM_PLAN_DRAFT_SS_ID).getSheetByName(PM_PLAN_DRAFT_SHEET_NAME);
+    if (!draftWs) return map;
+    var lastRow = draftWs.getLastRow();
+    if (lastRow < 2) return map;
+    var values = draftWs.getRange(2, 1, lastRow - 1, 22).getValues();
+    for (var i = 0; i < values.length; i++) {
+      var r = values[i] || [];
+      var status = String(r[21] === null || r[21] === undefined ? '' : r[21]).trim();
+      if (status === '取消') continue;
+      var aem = String(r[12] === null || r[12] === undefined ? '' : r[12]).trim();
+      var note = String(r[20] === null || r[20] === undefined ? '' : r[20]).trim();
+      if (!aem || !note) continue;
+      var dStr = normalizeDate_(r[10]);
+      if (!dStr) continue;
+      map[dStr + '_' + aem] = note;
+    }
+  } catch (e) {
+    console.warn("读取 PmPlanNew 保养备注失败：" + e);
+  }
+  return map;
+}
+
 // PM 分表合并 - 获取合并表引用
 function getPMSheet(ss) {
   if (USE_MERGED_PM_SHEET) {
@@ -2046,6 +2072,7 @@ function getPlan_new() {
     let ss = SpreadsheetApp.openByUrl(id);
     let head = PM_PLAN_HEADERS;
     let values = getPMPlanRows_('raw');
+    let notesMap = getPMPlanNotesMap_();
     let array = [];
     values.forEach((r) => {
       let obj = {};
@@ -2066,6 +2093,8 @@ function getPlan_new() {
           obj[head[i]] = r[i];
         }
       }
+      let nKey = normalizeDate_(obj['开始日期']) + '_' + String(obj['AEM#'] || '').trim();
+      obj['保养备注'] = notesMap[nKey] || '';
       array.push(obj);
     });
 
@@ -2229,6 +2258,7 @@ function getPlan_weekly() {
     }
 
     // 处理筛选后的数据
+    let notesMap = getPMPlanNotesMap_();
     let array = [];
     filteredValues.forEach((r) => {
       let obj = {};
@@ -2244,6 +2274,8 @@ function getPlan_weekly() {
           obj[head[i]] = r[i];
         }
       }
+      let nKey = normalizeDate_(obj['开始日期']) + '_' + String(obj['AEM#'] || '').trim();
+      obj['保养备注'] = notesMap[nKey] || '';
       array.push(obj);
     });
 
@@ -13088,6 +13120,7 @@ function loadAllPMTasks(filterJSON) {
     // Step 1: 读保养计划（草稿 PmPlanNew，异常回退 Total PM Plan List）→ build taskMap
     var taskMap = {};
     var planData = getPMPlanRows_('raw');
+    var notesMapAll = getPMPlanNotesMap_();
     if (planData.length > 0) {
       for (var i = 0; i < planData.length; i++) {
         var planDate = normalizeDate_(planData[i][4]);
@@ -13101,6 +13134,7 @@ function loadAllPMTasks(filterJSON) {
         if (!pmType) continue; // 跳过保养类型为空的条目（模具保养停机申请，机器不做保养）
         var key = planDate + '_' + aem;
         if (taskMap[key]) continue;
+        var planNote = notesMapAll[key] || '';
         taskMap[key] = {
           taskID: 'PM-' + aem + '-' + planDate.replace(/-/g, ''),
           title: 'PM: ' + aem + ' - ' + pmType,
@@ -13110,7 +13144,8 @@ function loadAllPMTasks(filterJSON) {
           owners: [], collaborators: [], ownerNames: [],
           process: String(planData[i][3] || '').trim(),
           workshop: String(planData[i][2] || '').trim(),
-          createdBy: 'PM Plan', remark: '源自保养计划 / From PM Plan'
+          createdBy: 'PM Plan',
+          remark: planNote ? ('源自保养计划 | 范围：' + planNote) : '源自保养计划 / From PM Plan'
         };
       }
     }
@@ -13456,6 +13491,7 @@ function loadPMTasksByDate(dateStr) {
     // Step 1: 保养计划（草稿 PmPlanNew，异常回退 Total PM Plan List）-> base, key = PlanDate_AEM#
     const taskMap = {};
     const planData = getPMPlanRows_('raw');
+    const notesMapByDate = getPMPlanNotesMap_();
     if (planData.length > 0) {
       for (let i = 0; i < planData.length; i++) {
         const planDate = normalizeDate_(planData[i][4]); // E: 开始日期
@@ -13473,6 +13509,7 @@ function loadPMTasksByDate(dateStr) {
         const pmType = String(planData[i][8] || '').trim();
         if (!pmType) continue; // 跳过保养类型为空的条目（模具保养停机申请，机器不做保养）
         const machineType = String(planData[i][9] || '').trim();
+        const planNote = notesMapByDate[key] || '';
         taskMap[key] = {
           taskID: 'PM-' + aem + '-' + planDate.replace(/-/g, ''),
           title: 'PM: ' + aem + (workshop ? ' [' + workshop + ']' : '') + ' - ' + pmType,
@@ -13481,7 +13518,8 @@ function loadPMTasksByDate(dateStr) {
           planStartDate: planDate, dueDate: planEndDate,
           owners: [], collaborators: [], ownerNames: [],
           process: process, workshop: workshop,
-          createdBy: 'PM Plan', remark: '源自保养计划 / From PM Plan'
+          createdBy: 'PM Plan',
+          remark: planNote ? ('源自保养计划 | 范围：' + planNote) : '源自保养计划 / From PM Plan'
         };
       }
     }

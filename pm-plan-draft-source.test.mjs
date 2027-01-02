@@ -199,3 +199,23 @@ test('getPlan_weekly 从草稿读取并按周范围过滤', () => {
   assert.equal(res.Content.length, 1);
   assert.equal(res.Content[0]['AEM#'], 'DRAFT01');
 });
+
+test('保养备注透传：不改变 14 列 PM_PLAN_HEADERS，但写入 getPlan_weekly 行对象与 loadPMTasksByDate remark', () => {
+  fakeSS = {};
+  fakeSS[DRAFT_ID] = {
+    [DRAFT_SHEET]: fakeSheet([
+      DRAFT_HEADER,
+      draftRow({ ...baseDraft, 'AEM #': 'H2HTB363', 保养备注: '执行：H2HTB363(6AX), V2FTA164(VIM)｜延至下轮：V2FTA264' })
+    ])
+  };
+  fakeSS[DB_ID] = { 'PM_Records': fakeSheet([new Array(14).fill('')]) };
+  fakeSS[USER_ID] = { userID: fakeSheet([[], [], ['1001', '张三']]) };
+
+  const weekly = globalThis.getPlan_weekly();
+  assert.equal(weekly.Head.length, 14);
+  assert.equal(weekly.Content[0]['保养备注'], '执行：H2HTB363(6AX), V2FTA164(VIM)｜延至下轮：V2FTA264');
+
+  const tasks = globalThis.loadPMTasksByDate(today);
+  assert.equal(tasks.length, 1);
+  assert.ok(tasks[0].remark.includes('V2FTA164'));
+});

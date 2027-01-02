@@ -31,7 +31,7 @@ var RBM_WEB_LEDGER_HEADERS = [
   '原始应保养日D0', '计划PM日(3周后)', '是否需调整', '调整日期',
   '累计延期天数', '审批人及原因(超30天/连续小轮)', '轮次状态', '是否逾期',
   '逾期天数', '预警等级', '动态提醒标记', '实际完工日期', '主计划同步状态',
-  '取消/处理备注'
+  '取消/处理备注', '本轮执行范围', '实际写入类型'
 ];
 
 var RBM_WEB_ACTIVE_STATUSES = ['待确认', '已排程'];
@@ -236,7 +236,7 @@ function rbmWebParsePmPlanEvents_(sheetValues, workshop, windowStartYmd, windowE
     var pmType = iPmType !== undefined ? String(r[iPmType] || '').trim() : '';
     var cat = iCat !== undefined ? String(r[iCat] || '').trim() : '';
     var sel = iSel !== undefined ? String(r[iSel] || '').trim() : '';
-    var isMold = model === 'Mod' || /^M[12]/i.test(aem);
+    var isMold = model === 'Mod' || /^M[123]/i.test(aem);
     var isMinor = (!isNaN(durRaw) && durRaw > 0 && durRaw <= 2) || /^S1DP/i.test(aem) || model.toUpperCase() === 'UV';
 
     var ev = {
@@ -623,6 +623,524 @@ function rbmWebMergeSelectedMachines_(oldVal, newVal) {
   return uniq.join('/');
 }
 
+// ==================== 方案 B 组件级范围、H/N 列合成与连续跳过工具 ====================
+
+var RBM_WEB_PENDING_CHANGE_PREFIX = '[待审变更JSON:';
+
+function rbmWebNormTypeTok_(val) {
+  var s = String(val || '').trim();
+  if (!s || s.toUpperCase() === 'NULL') return 'NA';
+  return s;
+}
+
+function rbmWebSanitizeHostTypes_(rowRole, t1, t2, autoType) {
+  var a = rbmWebNormTypeTok_(t1);
+  var b = rbmWebNormTypeTok_(t2);
+  var c = rbmWebNormTypeTok_(autoType);
+  if (String(rowRole || '').trim() === '主机') {
+    if (a.toUpperCase() === 'VIM') a = 'NA';
+    if (b.toUpperCase() === 'VIM') b = 'NA';
+  }
+  return [a, b, c];
+}
+
+function rbmWebParseActualTypes_(str) {
+  var raw = String(str || '').trim();
+  if (!raw) return null;
+  var p = raw.split('|');
+  return [rbmWebNormTypeTok_(p[0]), rbmWebNormTypeTok_(p[1]), rbmWebNormTypeTok_(p[2])];
+}
+
+function rbmWebFormatActualTypes_(arr) {
+  if (!Array.isArray(arr)) return '';
+  return [rbmWebNormTypeTok_(arr[0]), rbmWebNormTypeTok_(arr[1]), rbmWebNormTypeTok_(arr[2])].join('|');
+}
+
+function rbmWebGetEffectiveTypes_(row) {
+  if (!row) return ['NA', 'NA', 'NA'];
+  var parsed = rbmWebParseActualTypes_(row.actualTypes);
+  if (parsed) return parsed;
+  return rbmWebSanitizeHostTypes_(row.rowRole, row.type1, row.type2, row.autoType);
+}
+
+function rbmWebIsBodyTok_(t) {
+  var u = String(t || '').trim().toUpperCase();
+  return u === 'HIM' || u === 'VIM' || u === 'FCS' || u === 'ENG' || u === 'ADEC';
+}
+
+function rbmWebIsAutoTok_(t) {
+  var u = String(t || '').trim().toUpperCase();
+  return u === '6AX' || u === '5AX' || u === '3AX' || u === 'V3AX' || t === '模内机械手';
+}
+
+function rbmWebBuildPmTypeLabel_(level, strategyType, effectiveTypesArr, rowRole) {
+  if (String(rowRole || '').trim() === '模具') return '模具预防性保养';
+  var toks = (effectiveTypesArr || []).map(rbmWebNormTypeTok_).filter(function (x) {
+    return x && x.toUpperCase() !== 'NA';
+  });
+  var upperToks = toks.map(function (x) { return x.toUpperCase(); });
+  if (String(level || '').trim() === '月保' || (toks.length === 1 && toks[0] === '模内机械手')) {
+    return '模内机械手月保养';
+  }
+  var hasMain = upperToks.some(function (t) {
+    return t === 'HIM' || t === 'VIM' || t === 'FCS' || t === 'ENG' || t === 'ADEC';
+  });
+  var has6ax = upperToks.some(function (t) { return t === '6AX' || t === '5AX'; });
+  var has3ax = upperToks.some(function (t) { return t === '3AX' || t === 'V3AX'; });
+  var hasInMold = toks.indexOf('模内机械手') !== -1;
+  var parts = [];
+  if (hasMain) parts.push('主设备年保养');
+  if (has6ax) parts.push('机械手自动化半年度保养');
+  else if (has3ax) parts.push('机械手自动化季度保养');
+  if (hasInMold) parts.push('模内机械手月保养');
+  if (parts.length > 0) return parts.join('&');
+  if (toks.length > 0 || String(strategyType || '').trim()) return '设备预防性保养';
+  return '';
+}
+
+function rbmWebBuildPmRemark_(execItems, skippedItems) {
+  var ex = (execItems || []).filter(Boolean);
+  var sk = (skippedItems || []).filter(Boolean);
+  var parts = [];
+  if (ex.length > 0) parts.push('执行：' + ex.join(', '));
+  if (sk.length > 0) parts.push('延至下轮：' + sk.join(', '));
+  return parts.join('｜');
+}
+
+function rbmWebGetRowComponentSkipMap_(row) {
+  var res = {};
+  if (!row) return res;
+  var scope = String(row.execScope || '').trim();
+  var role = String(row.rowRole || '').trim();
+  var asset = String(row.assetNo || '').trim();
+  var aux = String(row.auxObjNo || asset).trim();
+  if (role === '模具') {
+    res['mold:' + (asset || aux)] = (scope === '延至下轮');
+    return res;
+  }
+  var orig = rbmWebSanitizeHostTypes_(role, row.type1, row.type2, row.autoType);
+  var hasOrigBody = rbmWebIsBodyTok_(orig[0]) || rbmWebIsBodyTok_(orig[1]);
+  var hasOrigAuto = rbmWebIsAutoTok_(orig[1]) || rbmWebIsAutoTok_(orig[2]);
+  var eff = rbmWebGetEffectiveTypes_(row);
+  var hasEffBody = scope !== '延至下轮' && (rbmWebIsBodyTok_(eff[0]) || rbmWebIsBodyTok_(eff[1]));
+  var hasEffAuto = scope !== '延至下轮' && (rbmWebIsAutoTok_(eff[1]) || rbmWebIsAutoTok_(eff[2]));
+  if (role === '主机') {
+    if (hasOrigBody) res['host_body:' + asset] = (scope === '延至下轮' || scope === '仅做自动化' || !hasEffBody);
+    if (hasOrigAuto) res['host_auto:' + asset] = (scope === '延至下轮' || scope === '仅做本体' || !hasEffAuto);
+  } else {
+    if (hasOrigBody) res['aux_body:' + aux] = (scope === '延至下轮' || scope === '仅做自动化' || !hasEffBody);
+    if (hasOrigAuto) res['aux_auto:' + aux] = (scope === '延至下轮' || scope === '仅做本体' || !hasEffAuto);
+    if (!hasOrigBody && !hasOrigAuto) res['aux_body:' + aux] = (scope === '延至下轮');
+  }
+  return res;
+}
+
+function rbmWebComputePriorSkipCounts_(ledgerRows, configKey, currentRoundNo) {
+  var roundsMap = {};
+  var roundNums = [];
+  for (var i = 0; i < (ledgerRows || []).length; i++) {
+    var r = ledgerRows[i];
+    if (!r || r.configKey !== configKey) continue;
+    var rno = Number(r.roundNo || 0);
+    if (!(rno > 0) || (currentRoundNo > 0 && rno >= currentRoundNo)) continue;
+    if (!roundsMap[rno]) {
+      roundsMap[rno] = { hostStatus: '', rows: [] };
+      roundNums.push(rno);
+    }
+    roundsMap[rno].rows.push(r);
+    if (r.rowRole === '主机') roundsMap[rno].hostStatus = r.status;
+  }
+  roundNums = roundNums.filter(function (rn) {
+    return roundsMap[rn].hostStatus === '已完工';
+  }).sort(function (a, b) { return b - a; });
+
+  var counts = {};
+  var stopped = {};
+  for (var ri = 0; ri < roundNums.length; ri++) {
+    var rows = roundsMap[roundNums[ri]].rows;
+    for (var j = 0; j < rows.length; j++) {
+      var sm = rbmWebGetRowComponentSkipMap_(rows[j]);
+      var keys = Object.keys(sm);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (stopped[key]) continue;
+        if (sm[key]) counts[key] = (counts[key] || 0) + 1;
+        else {
+          if (counts[key] === undefined) counts[key] = 0;
+          stopped[key] = true;
+        }
+      }
+    }
+  }
+  return counts;
+}
+
+function rbmWebExtractPendingChange_(noteStr) {
+  var s = String(noteStr || '');
+  var start = s.indexOf(RBM_WEB_PENDING_CHANGE_PREFIX);
+  if (start === -1) return null;
+  var jsonStart = start + RBM_WEB_PENDING_CHANGE_PREFIX.length;
+  var depth = 0, inStr = false, escaped = false;
+  for (var i = jsonStart; i < s.length; i++) {
+    var ch = s[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (!inStr) {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) return rbmWebParseJsonSafe_(s.slice(jsonStart, i + 1), null);
+      }
+    }
+  }
+  return null;
+}
+
+function rbmWebStripPendingChange_(noteStr) {
+  var s = String(noteStr || '');
+  var start = s.indexOf(RBM_WEB_PENDING_CHANGE_PREFIX);
+  if (start === -1) return s.trim();
+  var jsonStart = start + RBM_WEB_PENDING_CHANGE_PREFIX.length;
+  var depth = 0, inStr = false, escaped = false, endIdx = -1;
+  for (var i = jsonStart; i < s.length; i++) {
+    var ch = s[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (!inStr) {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          endIdx = s[i + 1] === ']' ? i + 2 : i + 1;
+          break;
+        }
+      }
+    }
+  }
+  if (endIdx === -1) return s.trim();
+  var before = s.slice(0, start).replace(/\s*\|\s*$/, '').trim();
+  var after = s.slice(endIdx).replace(/^\s*\|\s*/, '').trim();
+  if (before && after) return before + ' | ' + after;
+  return before || after;
+}
+
+function rbmWebMonthsBetween_(oldYmd, newYmd) {
+  var d = rbmWebDiffDays_(newYmd, oldYmd);
+  if (d === null || d < 0) return null;
+  return Math.round((d / 30.4375) * 10) / 10;
+}
+
+function rbmWebBuildLatestEamDoneMap_(woRows, headerMap, eqToTagMap, todayYmd) {
+  var map = {};
+  if (!woRows || woRows.length === 0) return map;
+  var typeIdx = headerMap['订单类型'];
+  var stIdx = headerMap['系统状态'];
+  var eqIdx = headerMap['设备'];
+  var descIdx = headerMap['描述'];
+  var actStartIdx = headerMap['实际开始日期'];
+  var actEndIdx = headerMap['实际完成日期'];
+  if (typeIdx === undefined || stIdx === undefined || actEndIdx === undefined) return map;
+  var eqMap = eqToTagMap || {};
+  for (var i = 0; i < woRows.length; i++) {
+    var r = woRows[i];
+    if (!r) continue;
+    if (String(r[typeIdx] || '').trim().toUpperCase() !== 'PM10') continue;
+    var st = String(r[stIdx] || '').trim().toUpperCase();
+    if (st.indexOf('TECO') === -1 || st.indexOf('CNF') === -1) continue;
+    var tecoDate = rbmWebParseYmd_(r[actEndIdx]);
+    if (!tecoDate || (todayYmd && tecoDate > todayYmd)) continue;
+    var desc = descIdx !== undefined ? String(r[descIdx] || '').trim() : '';
+    if (/test|测试/i.test(desc)) continue;
+    var effDate = (actStartIdx !== undefined ? rbmWebParseYmd_(r[actStartIdx]) : '') || tecoDate;
+    if (!effDate || (todayYmd && effDate > todayYmd)) continue;
+
+    var wcs = [];
+    var mMulti = desc.match(/^([A-Z]\d[A-Z]{2,3})(\d{3,4})\/(\d{3,4})/i);
+    if (mMulti) wcs = [(mMulti[1] + mMulti[2]).toUpperCase(), (mMulti[1] + mMulti[3]).toUpperCase()];
+    else {
+      var mSingle = desc.match(/^([A-Z]\d[A-Z]{2,3}\d{3,4})/i);
+      if (mSingle) wcs = [mSingle[1].toUpperCase()];
+    }
+    if (wcs.length === 0 && eqIdx !== undefined) {
+      var mapped = eqMap[String(r[eqIdx] || '').trim()];
+      if (mapped) wcs = [String(mapped).trim()];
+    }
+    if (wcs.length === 0) continue;
+
+    var isMain = /主设备/.test(desc);
+    var isAuto = /机械手自动化|模内机械手/.test(desc);
+    for (var w = 0; w < wcs.length; w++) {
+      var wc = wcs[w];
+      if (!map[wc]) map[wc] = { mainDate: '', autoDate: '', anyDate: '' };
+      if (!map[wc].anyDate || effDate > map[wc].anyDate) map[wc].anyDate = effDate;
+      if (isMain && (!map[wc].mainDate || effDate > map[wc].mainDate)) map[wc].mainDate = effDate;
+      if (isAuto && (!map[wc].autoDate || effDate > map[wc].autoDate)) map[wc].autoDate = effDate;
+    }
+  }
+  return map;
+}
+
+/**
+ * 将轮次台账行拆解为前端组件级勾选项（主机拆分 本体+自动化；带 V3AX 小机拆分 VIM+V3AX）。
+ */
+function rbmWebBuildRoundComponents_(roundRows, priorSkipCounts, eamDoneMap, todayYmd, hostTargetDate) {
+  var comps = [];
+  var skips = priorSkipCounts || {};
+  var eamMap = eamDoneMap || {};
+  var today = todayYmd || rbmWebTodayYmd_();
+
+  function eamInfoFor(wc, kind) {
+    var rec = eamMap[wc];
+    if (!rec) return { lastEamDate: '', monthsAgo: null, overdue12m: false };
+    var dt = kind === 'auto' ? (rec.autoDate || rec.anyDate) : (rec.mainDate || rec.anyDate);
+    if (!dt) return { lastEamDate: '', monthsAgo: null, overdue12m: false };
+    var mo = rbmWebMonthsBetween_(dt, today);
+    return { lastEamDate: dt, monthsAgo: mo, overdue12m: mo !== null && mo >= 11.5 };
+  }
+
+  for (var i = 0; i < (roundRows || []).length; i++) {
+    var r = roundRows[i];
+    var role = String(r.rowRole || '').trim();
+    var asset = String(r.assetNo || '').trim();
+    var aux = String(r.auxObjNo || asset).trim();
+    var scope = String(r.execScope || '').trim();
+    var orig = rbmWebSanitizeHostTypes_(role, r.type1, r.type2, r.autoType);
+    var eff = rbmWebGetEffectiveTypes_(r);
+    var bodyToks = [orig[0], orig[1]].filter(function (t) { return rbmWebIsBodyTok_(t); });
+    var autoToks = [orig[1], orig[2]].filter(function (t) { return rbmWebIsAutoTok_(t); });
+    var effBody = scope !== '延至下轮' && (rbmWebIsBodyTok_(eff[0]) || rbmWebIsBodyTok_(eff[1]));
+    var effAuto = scope !== '延至下轮' && (rbmWebIsAutoTok_(eff[1]) || rbmWebIsAutoTok_(eff[2]));
+    var rowDate = r.needAdjust === '是' ? (r.adjustDate || '') : (r.needAdjust === '否' ? (r.planDate || '') : '');
+    var overrideDate = (role !== '主机' && rowDate && hostTargetDate && rowDate !== hostTargetDate) ? rowDate : '';
+
+    if (role === '模具') {
+      var mKey = 'mold:' + (asset || aux);
+      comps.push({
+        id: mKey,
+        group: 'mold',
+        rowRole: role,
+        assetNo: asset,
+        auxObjNo: aux,
+        label: asset + ' 机上模具',
+        codeTag: orig[0] && orig[0] !== 'NA' ? orig[0] : '模具',
+        checked: scope !== '延至下轮',
+        alwaysRecommended: false,
+        priorSkipCount: skips[mKey] || 0,
+        lastEamDate: '',
+        monthsAgo: null,
+        overdue12m: false,
+        overrideDate: overrideDate
+      });
+      continue;
+    }
+
+    if (role === '主机') {
+      if (autoToks.length > 0) {
+        var haKey = 'host_auto:' + asset;
+        var haEam = eamInfoFor(asset, 'auto');
+        comps.push({
+          id: haKey,
+          group: 'auto',
+          rowRole: role,
+          assetNo: asset,
+          auxObjNo: aux,
+          label: autoToks.join('/') + ' 机械手自动化',
+          codeTag: autoToks.join('/'),
+          checked: scope === '' ? true : effAuto,
+          alwaysRecommended: true,
+          priorSkipCount: skips[haKey] || 0,
+          lastEamDate: haEam.lastEamDate,
+          monthsAgo: haEam.monthsAgo,
+          overdue12m: haEam.overdue12m,
+          overrideDate: ''
+        });
+      }
+      if (bodyToks.length > 0) {
+        var hbKey = 'host_body:' + asset;
+        var hbEam = eamInfoFor(asset, 'main');
+        comps.push({
+          id: hbKey,
+          group: 'host',
+          rowRole: role,
+          assetNo: asset,
+          auxObjNo: aux,
+          label: asset + ' 主机本体（大机）',
+          codeTag: bodyToks.join('/'),
+          checked: scope === '' ? true : effBody,
+          alwaysRecommended: false,
+          priorSkipCount: skips[hbKey] || 0,
+          lastEamDate: hbEam.lastEamDate,
+          monthsAgo: hbEam.monthsAgo,
+          overdue12m: hbEam.overdue12m,
+          overrideDate: ''
+        });
+      }
+      continue;
+    }
+
+    // 配套小机
+    if (autoToks.length > 0) {
+      var aaKey = 'aux_auto:' + aux;
+      var aaEam = eamInfoFor(aux, 'auto');
+      comps.push({
+        id: aaKey,
+        group: 'auto',
+        rowRole: role,
+        assetNo: asset,
+        auxObjNo: aux,
+        label: aux + ' 小机机械手',
+        codeTag: autoToks.join('/'),
+        checked: scope === '' ? true : effAuto,
+        alwaysRecommended: true,
+        priorSkipCount: skips[aaKey] || 0,
+        lastEamDate: aaEam.lastEamDate,
+        monthsAgo: aaEam.monthsAgo,
+        overdue12m: aaEam.overdue12m,
+        overrideDate: overrideDate,
+        parentAux: aux
+      });
+    }
+    var abKey = 'aux_body:' + aux;
+    var abEam = eamInfoFor(aux, 'main');
+    comps.push({
+      id: abKey,
+      group: 'aux',
+      rowRole: role,
+      assetNo: asset,
+      auxObjNo: aux,
+      label: aux + ' 小机本体',
+      codeTag: bodyToks.length ? bodyToks.join('/') : 'VIM',
+      checked: scope === '' ? true : (bodyToks.length ? effBody : (scope !== '延至下轮')),
+      alwaysRecommended: false,
+      priorSkipCount: skips[abKey] || 0,
+      lastEamDate: abEam.lastEamDate,
+      monthsAgo: abEam.monthsAgo,
+      overdue12m: abEam.overdue12m,
+      overrideDate: overrideDate,
+      pairedAutoId: autoToks.length > 0 ? ('aux_auto:' + aux) : ''
+    });
+  }
+  return comps;
+}
+
+function rbmWebSummarizeScope_(components) {
+  var list = components || [];
+  var total = list.length;
+  var checked = list.filter(function (c) { return !!c.checked; });
+  var skipped = list.filter(function (c) { return !c.checked; });
+  if (total === 0) return { checkedCount: 0, totalCount: 0, isPartial: false, summaryText: '-' };
+  if (skipped.length === 0) {
+    return { checkedCount: checked.length, totalCount: total, isPartial: false, summaryText: '全选 ' + checked.length + '/' + total };
+  }
+  var parts = [];
+  var skAuto = skipped.filter(function (c) { return c.group === 'auto'; }).length;
+  var skHost = skipped.filter(function (c) { return c.group === 'host'; }).length;
+  var skAux = skipped.filter(function (c) { return c.group === 'aux'; }).length;
+  var skMold = skipped.filter(function (c) { return c.group === 'mold'; }).length;
+  if (skAuto) parts.push(skAuto + '自动化');
+  if (skHost) parts.push('主机');
+  if (skAux) parts.push(skAux + '小机');
+  if (skMold) parts.push('模具');
+  return {
+    checkedCount: checked.length,
+    totalCount: total,
+    isPartial: true,
+    summaryText: '部分 ' + checked.length + '/' + total + '（延 ' + parts.join('+') + '）'
+  };
+}
+
+function rbmWebBuildRowsPatchFromComponents_(roundRows, compSelections) {
+  var selMap = {};
+  (compSelections || []).forEach(function (c) {
+    if (c && c.id) selMap[c.id] = { checked: !!c.checked, overrideDate: rbmWebParseYmd_(c.overrideDate || '') };
+  });
+  var patches = [];
+  var execLabels = [];
+  var skipLabels = [];
+
+  for (var i = 0; i < (roundRows || []).length; i++) {
+    var r = roundRows[i];
+    var role = String(r.rowRole || '').trim();
+    var asset = String(r.assetNo || '').trim();
+    var aux = String(r.auxObjNo || asset).trim();
+    var orig = rbmWebSanitizeHostTypes_(role, r.type1, r.type2, r.autoType);
+
+    if (role === '模具') {
+      var mKey = 'mold:' + (asset || aux);
+      var mSel = selMap[mKey];
+      var mChecked = mSel ? mSel.checked : true;
+      var mScope = mChecked ? '本次执行' : '延至下轮';
+      patches.push({
+        rowRole: role, assetNo: asset, auxObjNo: aux,
+        execScope: mScope,
+        actualTypes: mChecked ? rbmWebFormatActualTypes_(orig) : '',
+        overrideDate: mChecked && mSel ? mSel.overrideDate : ''
+      });
+      if (mChecked) execLabels.push(asset);
+      else skipLabels.push(asset);
+      continue;
+    }
+
+    var bodyKey = role === '主机' ? ('host_body:' + asset) : ('aux_body:' + aux);
+    var autoKey = role === '主机' ? ('host_auto:' + asset) : ('aux_auto:' + aux);
+    var hasOrigBody = rbmWebIsBodyTok_(orig[0]) || rbmWebIsBodyTok_(orig[1]);
+    var hasOrigAuto = rbmWebIsAutoTok_(orig[1]) || rbmWebIsAutoTok_(orig[2]);
+
+    var bodyChecked = hasOrigBody ? (selMap[bodyKey] ? selMap[bodyKey].checked : true) : false;
+    var autoChecked = hasOrigAuto ? (selMap[autoKey] ? selMap[autoKey].checked : true) : false;
+    if (!hasOrigBody && !hasOrigAuto) {
+      bodyChecked = selMap[bodyKey] ? selMap[bodyKey].checked : true;
+    }
+    var overrideDate = '';
+    if (selMap[bodyKey] && selMap[bodyKey].overrideDate) overrideDate = selMap[bodyKey].overrideDate;
+    else if (selMap[autoKey] && selMap[autoKey].overrideDate) overrideDate = selMap[autoKey].overrideDate;
+
+    var eff = [
+      rbmWebIsBodyTok_(orig[0]) ? (bodyChecked ? orig[0] : 'NA') : (rbmWebIsAutoTok_(orig[0]) ? (autoChecked ? orig[0] : 'NA') : orig[0]),
+      rbmWebIsBodyTok_(orig[1]) ? (bodyChecked ? orig[1] : 'NA') : (rbmWebIsAutoTok_(orig[1]) ? (autoChecked ? orig[1] : 'NA') : orig[1]),
+      rbmWebIsAutoTok_(orig[2]) ? (autoChecked ? orig[2] : 'NA') : orig[2]
+    ];
+
+    var execScope = '本次执行';
+    if (!bodyChecked && !autoChecked) execScope = '延至下轮';
+    else if (hasOrigBody && hasOrigAuto && autoChecked && !bodyChecked) execScope = '仅做自动化';
+    else if (hasOrigBody && hasOrigAuto && bodyChecked && !autoChecked) execScope = '仅做本体';
+
+    patches.push({
+      rowRole: role, assetNo: asset, auxObjNo: aux,
+      execScope: execScope,
+      actualTypes: (execScope === '延至下轮') ? '' : rbmWebFormatActualTypes_(eff),
+      overrideDate: (execScope === '延至下轮') ? '' : overrideDate
+    });
+
+    var lbl = aux || asset;
+    var effToks = eff.filter(function (t) { return t && t.toUpperCase() !== 'NA'; });
+    if (execScope === '延至下轮') skipLabels.push(lbl);
+    else execLabels.push(effToks.length ? (lbl + '(' + effToks.join('/') + ')') : lbl);
+    if (execScope === '仅做自动化' || execScope === '仅做本体') {
+      var skippedToks = orig.filter(function (t) { return t && t.toUpperCase() !== 'NA' && effToks.indexOf(t) === -1; });
+      if (skippedToks.length) skipLabels.push(lbl + '(' + skippedToks.join('/') + ')');
+    }
+  }
+
+  return {
+    patches: patches,
+    execLabels: execLabels,
+    skipLabels: skipLabels,
+    checkedTotal: (compSelections || []).filter(function (c) { return c && c.checked; }).length
+  };
+}
+
+function rbmWebScopeSignature_(roundRows) {
+  return (roundRows || []).map(function (r) {
+    var sc = String(r.execScope || '').trim() || '本次执行';
+    var at = r.actualTypes || rbmWebFormatActualTypes_(rbmWebGetEffectiveTypes_(r));
+    return r.rowRole + ':' + r.auxObjNo + '=' + sc + '@' + (sc === '延至下轮' ? '' : at);
+  }).sort().join(';');
+}
+
 // ==================== 权限解析（严格基于 UserID 表） ====================
 
 /**
@@ -865,6 +1383,8 @@ function rbmWebParseLedger_(values) {
   var adjIdx = h['调整大小轮'];
   var effIdx = h['执行保养时长'];
   var appIdx = h['审批人及原因(超30天/连续小轮)'] !== undefined ? h['审批人及原因(超30天/连续小轮)'] : h['超30天审批人及原因'];
+  var scopeIdx = h['本轮执行范围'];
+  var actTypeIdx = h['实际写入类型'];
   var out = [];
   for (var i = 1; i < values.length; i++) {
     var r = values[i];
@@ -903,7 +1423,9 @@ function rbmWebParseLedger_(values) {
       dynamicFlag: String(r[h['动态提醒标记']] || '').trim(),
       actualDoneDate: rbmWebParseYmd_(r[h['实际完工日期']]),
       syncStatus: String(r[h['主计划同步状态']] || '').trim(),
-      cancelNote: String(r[h['取消/处理备注']] || '').trim()
+      cancelNote: String(r[h['取消/处理备注']] || '').trim(),
+      execScope: scopeIdx !== undefined ? String(r[scopeIdx] || '').trim() : '',
+      actualTypes: actTypeIdx !== undefined ? String(r[actTypeIdx] || '').trim() : ''
     });
   }
   return out;
@@ -920,7 +1442,7 @@ function rbmWebLedgerObjToArray_(r) {
     r.approvalNote || '', r.status, r.isOverdue || '否',
     r.overdueDays === undefined || r.overdueDays === null ? 0 : r.overdueDays,
     r.alertLevel || '', r.dynamicFlag || '', r.actualDoneDate || '',
-    r.syncStatus || '', r.cancelNote || ''
+    r.syncStatus || '', r.cancelNote || '', r.execScope || '', r.actualTypes || ''
   ];
 }
 
@@ -1005,13 +1527,33 @@ function rbmWebBuildDashboardModel_(params) {
     var targetDate = host.needAdjust === '否' ? host.planDate : (host.needAdjust === '是' ? host.adjustDate : '');
     var calcDelay = (host.d0 && targetDate) ? rbmWebDiffDays_(targetDate, host.d0) : (host.cumDelayDays !== '' ? Number(host.cumDelayDays) : null);
 
-    var approvalReasons = [];
-    if (host.d0 && calcDelay !== null && calcDelay > delayLimit) {
-      approvalReasons.push('超' + delayLimit + '天延期(' + calcDelay + '天)');
+    var priorSkipCounts = rbmWebComputePriorSkipCounts_(ledgerRows, host.configKey, Number(host.roundNo || 0));
+    var components = rbmWebBuildRoundComponents_(grp.rows, priorSkipCounts, params.eamDoneMap || {}, params.todayYmd || '', targetDate);
+    var scopeSummary = rbmWebSummarizeScope_(components);
+    var pendingChange = rbmWebExtractPendingChange_(host.cancelNote || '');
+    var consecSkipHits = [];
+    for (var ckIdx = 0; ckIdx < components.length; ckIdx++) {
+      if (!components[ckIdx].checked && components[ckIdx].priorSkipCount >= 1) {
+        consecSkipHits.push(components[ckIdx].label);
+      }
     }
-    if (String(host.adjustScale || '').trim() === '改小轮' &&
-        rbmWebNeedsMinorRepeatApproval_(effConf, { adjustScale: host.adjustScale, effectiveDuration: effRes.duration, duration: host.duration }, completedDesc)) {
-      approvalReasons.push('连续2轮小轮');
+
+    var hostEffDurNum = (host.effectiveDuration !== '' && host.effectiveDuration !== undefined && Number(host.effectiveDuration) > 0)
+      ? Number(host.effectiveDuration) : effRes.duration;
+    var approvalReasons = [];
+    if (pendingChange && Array.isArray(pendingChange.reasons) && pendingChange.reasons.length > 0) {
+      approvalReasons = pendingChange.reasons.slice();
+    } else {
+      if (host.d0 && calcDelay !== null && calcDelay > delayLimit) {
+        approvalReasons.push('超' + delayLimit + '天延期(' + calcDelay + '天)');
+      }
+      if (String(host.adjustScale || '').trim() === '改小轮' &&
+          rbmWebNeedsMinorRepeatApproval_(effConf, { adjustScale: host.adjustScale, effectiveDuration: hostEffDurNum, duration: host.duration }, completedDesc)) {
+        approvalReasons.push('连续2轮小轮');
+      }
+      if (consecSkipHits.length > 0) {
+        approvalReasons.push('连续2轮延至下轮(' + consecSkipHits.join('、') + ')');
+      }
     }
     var hasPendingFlag = String(host.dynamicFlag || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) !== -1;
     var isActive = RBM_WEB_ACTIVE_STATUSES.indexOf(host.status) !== -1;
@@ -1031,7 +1573,7 @@ function rbmWebBuildDashboardModel_(params) {
       minorDur: mm.hasAlternating ? mm.minorDur : effRes.duration,
       recommendedDur: host.duration,
       adjustScale: host.adjustScale || '',
-      effectiveDuration: effRes.duration,
+      effectiveDuration: hostEffDurNum,
       triggerDate: host.triggerDate,
       triggerReason: host.triggerReason,
       d0: host.d0,
@@ -1045,6 +1587,9 @@ function rbmWebBuildDashboardModel_(params) {
       hasPendingFlag: hasPendingFlag,
       approvalReasons: approvalReasons,
       consecutiveSmallRisk: consecutiveSmallRisk,
+      pendingChange: pendingChange,
+      components: components,
+      scopeSummary: scopeSummary,
       recentCompleted: completedDesc.slice(0, 3).map(function (c) {
         return {
           roundNo: c.roundNo,
@@ -1061,7 +1606,7 @@ function rbmWebBuildDashboardModel_(params) {
       dynamicFlag: host.dynamicFlag || '',
       actualDoneDate: host.actualDoneDate || '',
       syncStatus: host.syncStatus || '',
-      cancelNote: host.cancelNote || '',
+      cancelNote: rbmWebStripPendingChange_(host.cancelNote || ''),
       siblingCount: grp.rows.length,
       siblings: grp.rows.map(function (s) {
         return {
@@ -1077,7 +1622,9 @@ function rbmWebBuildDashboardModel_(params) {
           needAdjust: s.needAdjust || '',
           adjustDate: s.adjustDate || '',
           status: s.status,
-          syncStatus: s.syncStatus || ''
+          syncStatus: s.syncStatus || '',
+          execScope: s.execScope || '',
+          actualTypes: s.actualTypes || ''
         };
       })
     };
@@ -1263,17 +1810,74 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
   }
 
   var effRes = rbmWebResolveEffectiveDur_(effConf, host.duration, adjustScale);
+  var effDur = effRes.duration;
+  var customDurRaw = payload && payload.customDuration;
+  if (customDurRaw !== undefined && customDurRaw !== null && customDurRaw !== '') {
+    var cd = Number(customDurRaw);
+    if (isNaN(cd) || cd <= 0 || cd > 240) {
+      return { ok: false, error: '手动调整停机时长无效（须为 1~240 小时）' };
+    }
+    effDur = cd;
+  }
+
   var targetDate = needAdjust === '否' ? host.planDate : adjustDate;
   var delayLimit = Number((cfg && cfg.DELAY_APPROVAL_DAYS) || 30);
   var cumDelayDays = host.d0 ? rbmWebDiffDays_(targetDate, host.d0) : '';
+
+  var roundRows = roundIndices.map(function (ri) { return out[ri]; });
+  var hasComponentPayload = Array.isArray(payload && payload.components) && payload.components.length > 0;
+  var patchBundle = null;
+  if (hasComponentPayload) {
+    patchBundle = rbmWebBuildRowsPatchFromComponents_(roundRows, payload.components);
+    if (patchBundle.checkedTotal === 0) {
+      return { ok: false, error: '请至少勾选 1 个保养对象' };
+    }
+  }
+
+  // 检查变更前后差异（用于已排程轮次的审批分流）
+  var isPostSync = host.status === '已排程';
+  var prevTargetDate = host.needAdjust === '否' ? host.planDate : (host.needAdjust === '是' ? host.adjustDate : '');
+  var prevDur = (host.effectiveDuration !== '' && host.effectiveDuration !== undefined && Number(host.effectiveDuration) > 0)
+    ? Number(host.effectiveDuration) : Number(host.duration || 0);
+  var prevScopeSig = rbmWebScopeSignature_(roundRows);
+  var nextRoundRowsSim = roundRows.map(function (rr, idx) {
+    if (!patchBundle) return Object.assign({}, rr);
+    var p = patchBundle.patches[idx];
+    return Object.assign({}, rr, { execScope: p.execScope, actualTypes: p.actualTypes });
+  });
+  var nextScopeSig = hasComponentPayload ? rbmWebScopeSignature_(nextRoundRowsSim) : prevScopeSig;
+  var scopeChanged = isPostSync && (nextScopeSig !== prevScopeSig);
+  var durChanged = isPostSync && (Number(effDur) !== Number(prevDur));
+  var dateChanged = isPostSync && prevTargetDate && targetDate !== prevTargetDate;
+
+  // 连续 2 轮延至下轮检测
+  var priorSkipCounts = rbmWebComputePriorSkipCounts_(out, host.configKey, Number(host.roundNo || 0));
+  var consecSkipHits = [];
+  if (hasComponentPayload) {
+    for (var ns = 0; ns < nextRoundRowsSim.length; ns++) {
+      var sm = rbmWebGetRowComponentSkipMap_(nextRoundRowsSim[ns]);
+      Object.keys(sm).forEach(function (k) {
+        if (sm[k] && (priorSkipCounts[k] || 0) >= 1) consecSkipHits.push(k);
+      });
+    }
+  }
 
   var approvalReasons = [];
   if (host.d0 && cumDelayDays !== '' && cumDelayDays > delayLimit) {
     approvalReasons.push('超' + delayLimit + '天延期(' + cumDelayDays + '天)');
   }
-  var hostCheck = Object.assign({}, host, { adjustScale: adjustScale, effectiveDuration: effRes.duration });
+  var hostCheck = Object.assign({}, host, { adjustScale: adjustScale, effectiveDuration: effDur });
   if (adjustScale === '改小轮' && rbmWebNeedsMinorRepeatApproval_(effConf, hostCheck, completedDesc)) {
     approvalReasons.push('连续2轮小轮');
+  }
+  if (consecSkipHits.length > 0) {
+    approvalReasons.push('连续2轮延至下轮(' + consecSkipHits.join(',') + ')');
+  }
+  if (scopeChanged) {
+    approvalReasons.push('已排程范围变更');
+  }
+  if (durChanged) {
+    approvalReasons.push('已排程停机时长变更(' + prevDur + 'h→' + effDur + 'h)');
   }
 
   var needsApproval = approvalReasons.length > 0;
@@ -1283,9 +1887,52 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
 
   var prevHostNeedAdjust = host.needAdjust || '';
   var nextApprovalNote = host.approvalNote || '';
-  var nextCancelNote = host.cancelNote || '';
-  var nextDynamicFlag = rbmWebRemoveTags_(host.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG, '超30天延期', '连续小轮']);
+  var cleanBaseNote = rbmWebStripPendingChange_(host.cancelNote || '');
+  var nextCancelNote = cleanBaseNote;
+  var nextDynamicFlag = rbmWebRemoveTags_(host.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG, '超30天延期', '连续小轮', '连续跳过']);
   var statusLabel = '已确认排程，等待同步至 PmPlan';
+  var immediatePmPlanSync = '';
+
+  // 已排程轮次且需要经理审批（非经理直批）：仅暂存待审变更，绝不提前改动原已排程字段与 PmPlan
+  if (isPostSync && needsApproval && !managerDirectApprove) {
+    if (!reason) {
+      return { ok: false, error: '触发审批条件（' + approvalReasons.join('、') + '），必须填写申请原因' };
+    }
+    var stagedObj = {
+      prevDate: prevTargetDate,
+      prevDur: prevDur,
+      prevScopeText: rbmWebSummarizeScope_(rbmWebBuildRoundComponents_(roundRows, priorSkipCounts, {}, '', prevTargetDate)).summaryText,
+      nextNeedAdjust: needAdjust,
+      nextAdjustDate: adjustDate,
+      nextTargetDate: targetDate,
+      nextAdjustScale: adjustScale,
+      nextEffectiveDuration: effDur,
+      nextCumDelayDays: cumDelayDays,
+      nextScopeText: patchBundle ? rbmWebSummarizeScope_(rbmWebBuildRoundComponents_(nextRoundRowsSim, priorSkipCounts, {}, '', targetDate)).summaryText : '',
+      nextRowsPatch: patchBundle ? patchBundle.patches : null,
+      reasons: approvalReasons,
+      reason: reason,
+      submittedBy: actorLabel,
+      submittedAt: nowStr
+    };
+    var stagedLog = '[待审变更申请 ' + nowStr + ' ' + actorLabel + '] ' + approvalReasons.join('、') + '：' + reason;
+    var stagedTag = RBM_WEB_PENDING_CHANGE_PREFIX + JSON.stringify(stagedObj) + ']';
+    host.cancelNote = [cleanBaseNote, stagedLog, stagedTag].filter(Boolean).join(' | ');
+    nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, RBM_WEB_PENDING_APPROVAL_TAG);
+    host.dynamicFlag = nextDynamicFlag;
+    return {
+      ok: true,
+      rows: out,
+      roundId: roundId,
+      targetDate: targetDate,
+      effectiveDuration: effDur,
+      cumDelayDays: cumDelayDays,
+      needsApproval: true,
+      stagedPostSync: true,
+      approvalReasons: approvalReasons,
+      message: '已提交变更审批（' + approvalReasons.join('、') + '），审批通过前暂不改动原 PmPlan 排程'
+    };
+  }
 
   if (needsApproval) {
     if (!reason) {
@@ -1293,15 +1940,16 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
     }
     if (managerDirectApprove) {
       nextApprovalNote = nowStr + ' 批准 by ' + actorLabel + ': ' + reason;
-      statusLabel = '经理已直接批准，等待同步至 PmPlan';
+      statusLabel = isPostSync ? '经理已直接批准变更，待更新 PmPlan' : '经理已直接批准，等待同步至 PmPlan';
     } else {
-      // 关键：待审批状态下 approvalNote 必须保持为空，确保 RBM_Engine_V2 继续拦截 PmPlan 同步
       nextApprovalNote = '';
       nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, RBM_WEB_PENDING_APPROVAL_TAG);
       for (var ar = 0; ar < approvalReasons.length; ar++) {
         if (approvalReasons[ar].indexOf('连续2轮小轮') !== -1) {
           nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, '连续小轮');
-        } else {
+        } else if (approvalReasons[ar].indexOf('连续2轮延至下轮') !== -1) {
+          nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, '连续跳过');
+        } else if (approvalReasons[ar].indexOf('延期') !== -1) {
           nextDynamicFlag = rbmWebAppendTag_(nextDynamicFlag, '超30天延期');
         }
       }
@@ -1309,6 +1957,10 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
       nextCancelNote = nextCancelNote ? (nextCancelNote + ' | ' + reqLog) : reqLog;
       statusLabel = '已提交审批（' + approvalReasons.join('、') + '），待经理批准';
     }
+  } else if (isPostSync && dateChanged) {
+    var rsLog = '[已排程纯改期(≤' + delayLimit + '天免审) ' + nowStr + ' ' + actorLabel + '] ' + prevTargetDate + ' → ' + targetDate + (reason ? ('：' + reason) : '');
+    nextCancelNote = nextCancelNote ? (nextCancelNote + ' | ' + rsLog) : rsLog;
+    statusLabel = '已排程纯改期（≤' + delayLimit + '天免审），将自动更新 PmPlan 并留痕';
   } else {
     if (reason) {
       var noteLog = '[排程备注 ' + nowStr + ' ' + actorLabel + '] ' + reason;
@@ -1316,23 +1968,49 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
     }
   }
 
+  // 决定已排程即时回改标识
+  if (isPostSync && (!needsApproval || managerDirectApprove)) {
+    if (dateChanged) immediatePmPlanSync = 'dateMove';
+    else if (scopeChanged || durChanged) immediatePmPlanSync = 'overwrite';
+  }
+
   for (var idxPos = 0; idxPos < roundIndices.length; idxPos++) {
     var ri = roundIndices[idxPos];
     var row = out[ri];
+    var patch = patchBundle ? patchBundle.patches[idxPos] : null;
     row.adjustScale = adjustScale;
-    row.effectiveDuration = effRes.duration;
-    // 主机行直接更新；配套行在为空或与主机原值一致时同步继承
-    if (row.rowRole === '主机' || !row.needAdjust || row.needAdjust === prevHostNeedAdjust) {
+    row.effectiveDuration = effDur;
+    if (patch) {
+      row.execScope = patch.execScope;
+      row.actualTypes = patch.actualTypes;
+    }
+    var rowIsSkipped = patch ? (patch.execScope === '延至下轮') : (String(row.execScope || '').trim() === '延至下轮');
+    if (row.rowRole === '主机') {
       row.needAdjust = needAdjust;
       row.adjustDate = adjustDate;
       row.cumDelayDays = cumDelayDays;
-    }
-    if (row.rowRole === '主机') {
       row.approvalNote = nextApprovalNote;
       row.dynamicFlag = nextDynamicFlag;
       row.cancelNote = nextCancelNote;
+    } else if (!rowIsSkipped) {
+      if (patch && patch.overrideDate) {
+        row.needAdjust = '是';
+        row.adjustDate = patch.overrideDate;
+        row.cumDelayDays = row.d0 ? rbmWebDiffDays_(patch.overrideDate, row.d0) : cumDelayDays;
+      } else if (!row.needAdjust || row.needAdjust === prevHostNeedAdjust || hasComponentPayload) {
+        row.needAdjust = needAdjust;
+        row.adjustDate = adjustDate;
+        row.cumDelayDays = cumDelayDays;
+      }
+      row.approvalNote = nextApprovalNote;
     } else {
       row.approvalNote = nextApprovalNote;
+    }
+
+    if (immediatePmPlanSync === 'dateMove' && prevTargetDate) {
+      row.syncStatus = '待改期|' + prevTargetDate + '|' + nowStr;
+    } else if (immediatePmPlanSync === 'overwrite') {
+      row.syncStatus = '待覆写|' + nowStr;
     }
   }
 
@@ -1341,9 +2019,11 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
     rows: out,
     roundId: roundId,
     targetDate: targetDate,
-    effectiveDuration: effRes.duration,
+    prevTargetDate: prevTargetDate,
+    effectiveDuration: effDur,
     cumDelayDays: cumDelayDays,
     needsApproval: needsApproval && !managerDirectApprove,
+    immediatePmPlanSync: immediatePmPlanSync,
     approvalReasons: approvalReasons,
     message: statusLabel
   };
@@ -1379,7 +2059,61 @@ function rbmWebApplyManagerDecision_(ledgerRows, payload, user, nowStr) {
   }
 
   var actorLabel = (user.sapId ? (user.sapId + '/') : '') + user.name;
+  var hostRow = out[hostIdx];
+  var staged = rbmWebExtractPendingChange_(hostRow.cancelNote || '');
+  var cleanNote = rbmWebStripPendingChange_(hostRow.cancelNote || '');
   var msg = '';
+  var immediatePmPlanSync = '';
+
+  if (staged && hostRow.status === '已排程') {
+    if (decision === 'approve') {
+      var approvalTextSt = nowStr + ' 批准变更 by ' + actorLabel + ': ' + (comment || '同意按提报变更执行');
+      var dateMoved = staged.prevDate && staged.nextTargetDate && staged.prevDate !== staged.nextTargetDate;
+      immediatePmPlanSync = dateMoved ? 'dateMove' : 'overwrite';
+      var nextSyncVal = dateMoved ? ('待改期|' + staged.prevDate + '|' + nowStr) : ('待覆写|' + nowStr);
+      for (var sa = 0; sa < roundIndices.length; sa++) {
+        var rRow = out[roundIndices[sa]];
+        var rPatch = Array.isArray(staged.nextRowsPatch) ? staged.nextRowsPatch[sa] : null;
+        rRow.adjustScale = staged.nextAdjustScale || '';
+        rRow.effectiveDuration = staged.nextEffectiveDuration || rRow.duration;
+        if (rPatch) {
+          rRow.execScope = rPatch.execScope || '';
+          rRow.actualTypes = rPatch.actualTypes || '';
+        }
+        var skippedPatch = rPatch && rPatch.execScope === '延至下轮';
+        if (rRow.rowRole === '主机') {
+          rRow.needAdjust = staged.nextNeedAdjust;
+          rRow.adjustDate = staged.nextAdjustDate || '';
+          rRow.cumDelayDays = staged.nextCumDelayDays;
+          rRow.approvalNote = approvalTextSt;
+          rRow.dynamicFlag = rbmWebRemoveTags_(rRow.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG, '超30天延期', '连续小轮', '连续跳过']);
+          rRow.cancelNote = [cleanNote, '[' + nowStr + ' 批准变更 by ' + actorLabel + '] ' + (comment || '同意变更')].filter(Boolean).join(' | ');
+        } else if (!skippedPatch) {
+          if (rPatch && rPatch.overrideDate) {
+            rRow.needAdjust = '是';
+            rRow.adjustDate = rPatch.overrideDate;
+            rRow.cumDelayDays = rRow.d0 ? rbmWebDiffDays_(rPatch.overrideDate, rRow.d0) : staged.nextCumDelayDays;
+          } else {
+            rRow.needAdjust = staged.nextNeedAdjust;
+            rRow.adjustDate = staged.nextAdjustDate || '';
+            rRow.cumDelayDays = staged.nextCumDelayDays;
+          }
+          rRow.approvalNote = approvalTextSt;
+        } else {
+          rRow.approvalNote = approvalTextSt;
+        }
+        rRow.syncStatus = nextSyncVal;
+      }
+      msg = '已批准已排程变更，将回改 PmPlan 对应行';
+    } else {
+      var rejectStLog = '[' + nowStr + ' 驳回变更 by ' + actorLabel + '] ' + comment;
+      hostRow.dynamicFlag = rbmWebRemoveTags_(hostRow.dynamicFlag, [RBM_WEB_PENDING_APPROVAL_TAG]);
+      hostRow.cancelNote = [cleanNote, rejectStLog].filter(Boolean).join(' | ');
+      msg = '已驳回变更申请，原已排程记录与 PmPlan 保持不变';
+    }
+    return { ok: true, rows: out, roundId: roundId, decision: decision, immediatePmPlanSync: immediatePmPlanSync, message: msg };
+  }
+
   if (decision === 'approve') {
     var approvalText = nowStr + ' 批准 by ' + actorLabel + ': ' + (comment || '同意按提报方案执行');
     for (var a = 0; a < roundIndices.length; a++) {
@@ -1406,7 +2140,7 @@ function rbmWebApplyManagerDecision_(ledgerRows, payload, user, nowStr) {
     msg = '已驳回，已清空原确认日期并退回「待确认排程」';
   }
 
-  return { ok: true, rows: out, roundId: roundId, decision: decision, message: msg };
+  return { ok: true, rows: out, roundId: roundId, decision: decision, immediatePmPlanSync: immediatePmPlanSync, message: msg };
 }
 
 function rbmWebApplyCancelRound_(ledgerRows, payload, user, nowStr) {
@@ -1525,8 +2259,14 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
   var hostExecDurByRound = {};
   var hostConfirmByRound = {};
 
+  var hostExecDurByRound = {};
+  var hostConfirmByRound = {};
+  var rowsByRound = {};
+
   for (var c = 0; c < ledgerRows.length; c++) {
     var cr = ledgerRows[c];
+    if (!rowsByRound[cr.roundId]) rowsByRound[cr.roundId] = [];
+    rowsByRound[cr.roundId].push(cr);
     if (cr.rowRole === '主机' && cr.status === '已完工') {
       if (!completedByConfig[cr.configKey]) completedByConfig[cr.configKey] = [];
       completedByConfig[cr.configKey].push(cr);
@@ -1536,13 +2276,39 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
     completedByConfig[ck].sort(function (a, b) { return Number(b.roundNo) - Number(a.roundNo); });
   });
 
+  var roundRemarkMap = {};
+  Object.keys(rowsByRound).forEach(function (rid) {
+    var rList = rowsByRound[rid];
+    var execItems = [];
+    var skipItems = [];
+    for (var ri = 0; ri < rList.length; ri++) {
+      var rr = rList[ri];
+      var sc = String(rr.execScope || '').trim();
+      var orig = rbmWebSanitizeHostTypes_(rr.rowRole, rr.type1, rr.type2, rr.autoType);
+      var eff = rbmWebGetEffectiveTypes_(rr);
+      var objLabel = rr.rowRole === '模具' ? rr.assetNo : (rr.auxObjNo || rr.assetNo);
+      if (sc === '延至下轮') skipItems.push(objLabel);
+      else {
+        var effToks = eff.filter(function (x) { return x && x.toUpperCase() !== 'NA'; });
+        execItems.push(effToks.length ? (objLabel + '(' + effToks.join('/') + ')') : objLabel);
+        if (sc === '仅做自动化' || sc === '仅做本体') {
+          var skToks = orig.filter(function (x) { return x && x.toUpperCase() !== 'NA' && effToks.indexOf(x) === -1; });
+          if (skToks.length) skipItems.push(objLabel + '(' + skToks.join('/') + ')');
+        }
+      }
+    }
+    roundRemarkMap[rid] = rbmWebBuildPmRemark_(execItems, skipItems);
+  });
+
   for (var i = 0; i < ledgerRows.length; i++) {
     var hr = ledgerRows[i];
     if (hr.rowRole !== '主机') continue;
     var conf = (configsMap && configsMap[hr.configKey]) || null;
     var effConf = conf || rbmWebInferFallbackScaleConfig_(hr);
     var effRes = rbmWebResolveEffectiveDur_(effConf, hr.duration, hr.adjustScale);
-    var execDur = effRes.duration;
+    var manualDur = (hr.effectiveDuration !== '' && hr.effectiveDuration !== undefined && Number(hr.effectiveDuration) > 0)
+      ? Number(hr.effectiveDuration) : 0;
+    var execDur = manualDur > 0 ? manualDur : effRes.duration;
     hostExecDurByRound[hr.roundId] = execDur;
     hostConfirmByRound[hr.roundId] = {
       needAdjust: String(hr.needAdjust || '').trim(),
@@ -1550,7 +2316,23 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
       planDate: hr.planDate || ''
     };
 
-    if (hr.syncStatus || hr.status === '已取消' || hr.status === '已完工') continue;
+    var syncStr = String(hr.syncStatus || '').trim();
+    var isResync = syncStr.indexOf('待覆写|') === 0 || syncStr.indexOf('待改期|') === 0;
+    if ((syncStr && !isResync) || hr.status === '已取消' || hr.status === '已完工') continue;
+
+    var priorSkips = rbmWebComputePriorSkipCounts_(ledgerRows, hr.configKey, Number(hr.roundNo || 0));
+    var consecSkipHits = [];
+    (rowsByRound[hr.roundId] || []).forEach(function (rr) {
+      var sm = rbmWebGetRowComponentSkipMap_(rr);
+      Object.keys(sm).forEach(function (k) {
+        if (sm[k] && (priorSkips[k] || 0) >= 1) consecSkipHits.push(k);
+      });
+    });
+    if (consecSkipHits.length > 0 && !String(hr.approvalNote || '').trim()) {
+      blockedRounds[hr.roundId] = true;
+      blockedList.push({ roundId: hr.roundId, machine: hr.assetNo, reason: '连续2轮延至下轮未审批(' + consecSkipHits.join(',') + ')' });
+      continue;
+    }
 
     var hostForCheck = Object.assign({}, hr, { effectiveDuration: execDur });
     if (String(hr.adjustScale || '').trim() === '改小轮' &&
@@ -1574,10 +2356,31 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
 
   var toInsert = [];
   var toMarkNoPlan = [];
+  var toCancelDates = [];
+  var cancelSeen = {};
   for (var j = 0; j < ledgerRows.length; j++) {
     var r = ledgerRows[j];
-    if (r.syncStatus || r.status === '已取消' || r.status === '已完工') continue;
+    var rSync = String(r.syncStatus || '').trim();
+    var rIsOverwrite = rSync.indexOf('待覆写|') === 0;
+    var rIsDateMove = rSync.indexOf('待改期|') === 0;
+    if ((rSync && !rIsOverwrite && !rIsDateMove) || r.status === '已取消' || r.status === '已完工') continue;
     if (blockedRounds[r.roundId]) continue;
+
+    if (rIsDateMove) {
+      var oldDate = rbmWebParseYmd_(rSync.split('|')[1] || '');
+      if (oldDate) {
+        var cKey = oldDate + '_' + r.assetNo;
+        if (!cancelSeen[cKey]) {
+          cancelSeen[cKey] = true;
+          toCancelDates.push({ pmDate: oldDate, assetNo: r.assetNo, roundId: r.roundId, workshop: rbmWebGetWorkshop_(r.roundId) });
+        }
+      }
+    }
+
+    if (String(r.execScope || '').trim() === '延至下轮') {
+      toMarkNoPlan.push({ rowIndex: j, roundId: r.roundId, execScope: r.execScope });
+      continue;
+    }
 
     var effNeedAdjust = String(r.needAdjust || '').trim();
     var effAdjustDate = r.adjustDate || '';
@@ -1591,15 +2394,19 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
     var pmDate = effNeedAdjust === '否' ? effPlanDate : (effNeedAdjust === '是' ? effAdjustDate : '');
     if (!pmDate) continue;
 
-    var isAllNa = r.type1 === 'NA' && r.type2 === 'NA' && r.autoType === 'NA';
+    var effTypes = rbmWebGetEffectiveTypes_(r);
+    var isAllNa = effTypes[0] === 'NA' && effTypes[1] === 'NA' && effTypes[2] === 'NA';
     if (isAllNa) {
-      toMarkNoPlan.push({ rowIndex: j, roundId: r.roundId });
+      toMarkNoPlan.push({ rowIndex: j, roundId: r.roundId, execScope: r.execScope });
       continue;
     }
     var rowDur = hostExecDurByRound[r.roundId] || r.effectiveDuration || r.duration;
-    if (!rowDur || !r.type1 || !r.type2 || !r.autoType) continue;
+    if (!rowDur) continue;
     var workshop = rbmWebGetWorkshop_(r.roundId);
     if (!workshop) continue;
+
+    var pmTypeLabel = rbmWebBuildPmTypeLabel_(r.level, r.strategyType, effTypes, r.rowRole);
+    var pmRemark = roundRemarkMap[r.roundId] || '';
 
     var row21 = [
       rbmWebCalcWeekNum_(pmDate),
@@ -1609,30 +2416,56 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
       '08:00:00',
       r.assetNo,
       rowDur,
-      '',
+      pmTypeLabel,
       '=if(row()=1,"机型",IF(indirect("F"&row())="","",vlookup(indirect("F"&row()),\'初始设置\'!N:O,2,0)))',
       '=if(row()=1,"类别",if(OR(indirect("R"&row())<>"",indirect("S"&row())<>""),Join("/",unique(TRANSPOSE({IF(indirect("F"&row())="","",split(VLOOKUP(indirect("I"&row()),\'初始设置\'!X:Y,2,0),"/")),filter(indirect("R"&row()&":S"&row()),indirect("R"&row()&":S"&row())<>"")}))),IF(indirect("F"&row())="","",if(indirect("H"&row())="模内机械手月保养","PM",VLOOKUP(indirect("I"&row()),\'初始设置\'!X:Y,2,0)))))',
-      r.type1,
-      r.type2,
-      r.autoType,
-      '', '', '', '', '', '', '',
+      effTypes[0],
+      effTypes[1],
+      effTypes[2],
+      pmRemark,
+      '', '', '', '', '', '',
       r.auxObjNo
     ];
-    toInsert.push({ rowIndex: j, roundId: r.roundId, workshop: workshop, pmDate: pmDate, assetNo: r.assetNo, row21: row21 });
+    toInsert.push({
+      rowIndex: j,
+      roundId: r.roundId,
+      workshop: workshop,
+      pmDate: pmDate,
+      assetNo: r.assetNo,
+      row21: row21,
+      overwrite: rIsOverwrite || rIsDateMove,
+      level: r.level,
+      strategyType: r.strategyType,
+      rowRole: r.rowRole
+    });
   }
-  return { toInsert: toInsert, toMarkNoPlan: toMarkNoPlan, blockedList: blockedList };
+  return { toInsert: toInsert, toMarkNoPlan: toMarkNoPlan, toCancelDates: toCancelDates, blockedList: blockedList };
 }
 
-function rbmWebPlanMasterUpdates_(existingRows, pendingInsertRows) {
+function rbmWebPlanMasterUpdates_(existingRows, pendingInsertRows, cancelTargets) {
   var existingMap = {};
   for (var i = 1; i < existingRows.length; i++) {
+    var statusStr = String(existingRows[i][14] || '').trim();
+    if (statusStr.indexOf('取消') !== -1) continue;
     var d = rbmWebParseYmd_(existingRows[i][3]);
     var aem = String(existingRows[i][5] || '').trim();
     if (d && aem) existingMap[d + '_' + aem] = i + 1;
   }
 
+  var cancellations = [];
+  for (var ct = 0; ct < (cancelTargets || []).length; ct++) {
+    var cItem = cancelTargets[ct];
+    var cKey = rbmWebParseYmd_(cItem.pmDate) + '_' + String(cItem.assetNo || '').trim();
+    if (existingMap[cKey]) {
+      cancellations.push(existingMap[cKey]);
+      delete existingMap[cKey];
+    }
+  }
+
   var updates = {};
   var colUUpdates = {};
+  var metaUpdates = {};
+  var overwrites = {};
   var appendsMap = {};
   var appendsOrder = [];
 
@@ -1644,15 +2477,45 @@ function rbmWebPlanMasterUpdates_(existingRows, pendingInsertRows) {
 
     if (existingMap[key]) {
       var targetRow = existingMap[key];
-      var baseTypes = updates[targetRow] || [existingRows[targetRow - 1][10], existingRows[targetRow - 1][11], existingRows[targetRow - 1][12]];
-      updates[targetRow] = rbmWebMergeEquipmentTypes_(baseTypes, [arr[10], arr[11], arr[12]]);
-      var baseU = colUUpdates[targetRow] !== undefined ? colUUpdates[targetRow] : existingRows[targetRow - 1][20];
-      colUUpdates[targetRow] = rbmWebMergeSelectedMachines_(baseU, arr[20]);
+      if (item.overwrite) {
+        if (!overwrites[targetRow]) {
+          var initOw = rbmWebMergeEquipmentTypes_(['NA', 'NA', 'NA'], [arr[10], arr[11], arr[12]]);
+          overwrites[targetRow] = {
+            dur: arr[6],
+            pmType: arr[7],
+            types: initOw,
+            remark: arr[13],
+            colU: rbmWebMergeSelectedMachines_('', arr[20])
+          };
+        } else {
+          var ow = overwrites[targetRow];
+          ow.types = rbmWebMergeEquipmentTypes_(ow.types, [arr[10], arr[11], arr[12]]);
+          ow.colU = rbmWebMergeSelectedMachines_(ow.colU, arr[20]);
+          if (arr[6]) ow.dur = arr[6];
+          if (arr[13]) ow.remark = arr[13];
+          ow.pmType = rbmWebBuildPmTypeLabel_(item.level, item.strategyType, ow.types, item.rowRole) || arr[7];
+        }
+        updates[targetRow] = overwrites[targetRow].types;
+        colUUpdates[targetRow] = overwrites[targetRow].colU;
+      } else {
+        var baseTypes = updates[targetRow] || [existingRows[targetRow - 1][10], existingRows[targetRow - 1][11], existingRows[targetRow - 1][12]];
+        var mergedTypes = rbmWebMergeEquipmentTypes_(baseTypes, [arr[10], arr[11], arr[12]]);
+        updates[targetRow] = mergedTypes;
+        var baseU = colUUpdates[targetRow] !== undefined ? colUUpdates[targetRow] : existingRows[targetRow - 1][20];
+        colUUpdates[targetRow] = rbmWebMergeSelectedMachines_(baseU, arr[20]);
+        metaUpdates[targetRow] = {
+          dur: arr[6] || existingRows[targetRow - 1][6],
+          pmType: arr[7] || rbmWebBuildPmTypeLabel_(item.level, item.strategyType, mergedTypes, item.rowRole) || existingRows[targetRow - 1][7],
+          remark: arr[13] || existingRows[targetRow - 1][13]
+        };
+      }
     } else if (appendsMap[key]) {
       var ex = appendsMap[key];
       var merged = rbmWebMergeEquipmentTypes_([ex[10], ex[11], ex[12]], [arr[10], arr[11], arr[12]]);
       ex[10] = merged[0]; ex[11] = merged[1]; ex[12] = merged[2];
       ex[20] = rbmWebMergeSelectedMachines_(ex[20], arr[20]);
+      if (arr[13]) ex[13] = arr[13];
+      ex[7] = rbmWebBuildPmTypeLabel_(item.level, item.strategyType, merged, item.rowRole) || arr[7] || ex[7];
     } else {
       var initMerged = rbmWebMergeEquipmentTypes_(['NA', 'NA', 'NA'], [arr[10], arr[11], arr[12]]);
       arr[10] = initMerged[0]; arr[11] = initMerged[1]; arr[12] = initMerged[2];
@@ -1665,6 +2528,9 @@ function rbmWebPlanMasterUpdates_(existingRows, pendingInsertRows) {
   return {
     updates: updates,
     colUUpdates: colUUpdates,
+    metaUpdates: metaUpdates,
+    overwrites: overwrites,
+    cancellations: cancellations,
     appends: appendsOrder.map(function (k) { return appendsMap[k]; })
   };
 }
@@ -1723,8 +2589,85 @@ function rbmWebReadLastLog_(ss) {
 
 function rbmWebWriteLedgerAll_(ledgerSheet, ledgerRows) {
   if (!ledgerRows || ledgerRows.length === 0) return;
+  if (ledgerSheet.getLastColumn() < RBM_WEB_LEDGER_HEADERS.length) {
+    ledgerSheet.getRange(1, 1, 1, RBM_WEB_LEDGER_HEADERS.length).setValues([RBM_WEB_LEDGER_HEADERS]);
+  }
   var out = ledgerRows.map(rbmWebLedgerObjToArray_);
   ledgerSheet.getRange(2, 1, out.length, RBM_WEB_LEDGER_HEADERS.length).setValues(out);
+}
+
+function rbmWebApplyOpsToPmPlanSheet_(targetSheet, ops) {
+  for (var cc = 0; cc < (ops.cancellations || []).length; cc++) {
+    targetSheet.getRange(ops.cancellations[cc], 15, 1, 1).setValue('取消');
+  }
+  Object.keys(ops.updates || {}).forEach(function (rowNumStr) {
+    var rn = Number(rowNumStr);
+    targetSheet.getRange(rn, 11, 1, 3).setValues([ops.updates[rowNumStr]]);
+    if (ops.colUUpdates && ops.colUUpdates[rowNumStr]) {
+      targetSheet.getRange(rn, 21, 1, 1).setValue(ops.colUUpdates[rowNumStr]);
+    }
+    var ow = ops.overwrites && ops.overwrites[rowNumStr];
+    var mu = ops.metaUpdates && ops.metaUpdates[rowNumStr];
+    if (ow) {
+      targetSheet.getRange(rn, 7, 1, 2).setValues([[ow.dur, ow.pmType]]);
+      targetSheet.getRange(rn, 14, 1, 1).setValue(ow.remark || '');
+    } else if (mu) {
+      targetSheet.getRange(rn, 7, 1, 2).setValues([[mu.dur, mu.pmType]]);
+      if (mu.remark) targetSheet.getRange(rn, 14, 1, 1).setValue(mu.remark);
+    }
+  });
+  if (ops.appends && ops.appends.length > 0) {
+    targetSheet.getRange(targetSheet.getLastRow() + 1, 1, ops.appends.length, ops.appends[0].length).setValues(ops.appends);
+  }
+}
+
+function rbmWebSyncOneRoundToPmPlan_(ss, cfg, ledgerRows, configsMap, roundId, nowStr) {
+  if (!rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) || !cfg.PMPLAN_SS_ID) {
+    return { executed: false, reason: '影子试跑模式，仅更新台账标记' };
+  }
+  var plan = rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap);
+  var batch = plan.toInsert.filter(function (x) { return x.roundId === roundId; });
+  var cancelBatch = (plan.toCancelDates || []).filter(function (x) { return x.roundId === roundId; });
+  var pmPlanSs = SpreadsheetApp.openById(cfg.PMPLAN_SS_ID);
+  var shops = ['TB1', 'TB2'];
+  var touched = 0;
+  for (var s = 0; s < shops.length; s++) {
+    var shop = shops[s];
+    var sb = batch.filter(function (x) { return x.workshop === shop; });
+    var cb = cancelBatch.filter(function (x) { return x.workshop === shop; });
+    if (sb.length === 0 && cb.length === 0) continue;
+    var targetSheet = pmPlanSs.getSheetByName(shop + ' INJ');
+    if (!targetSheet) continue;
+    var existing = targetSheet.getDataRange().getValues();
+    var ops = rbmWebPlanMasterUpdates_(existing, sb, cb);
+    rbmWebApplyOpsToPmPlanSheet_(targetSheet, ops);
+    for (var b = 0; b < sb.length; b++) {
+      ledgerRows[sb[b].rowIndex].syncStatus = '已插入_' + nowStr;
+      touched++;
+    }
+  }
+  plan.toMarkNoPlan.forEach(function (np) {
+    if (np.roundId === roundId) {
+      var tag = String(np.execScope || '').trim() === '延至下轮' ? '[本轮延至下轮]' : '[此保养不在主计划中]';
+      ledgerRows[np.rowIndex].syncStatus = '已标注_' + nowStr + tag;
+    }
+  });
+  return { executed: true, insertedCount: touched };
+}
+
+function rbmWebSendAuditMail_(cfg, subject, htmlBody) {
+  try {
+    var testMode = String(cfg.MAIL_TEST_MODE || 'TRUE').trim().toUpperCase() !== 'FALSE';
+    var to = testMode ? (cfg.TEST_MAIL_TO || 'kelland_zhao@colpal.com') : (cfg.MAIL_PLANNER_TO || cfg.TEST_MAIL_TO || '');
+    var cc = testMode ? '' : [cfg.MAIL_ENGINEER_TO, cfg.MAIL_MANAGER_TO, cfg.MAIL_MOLD_CC].filter(Boolean).join(',');
+    if (!to) return;
+    var finalSubj = (testMode ? '[RBM V2 影子试跑] ' : '') + subject;
+    var opts = { htmlBody: htmlBody };
+    if (cc) opts.cc = cc;
+    MailApp.sendEmail(to, finalSubj, '请使用支持 HTML 的邮件客户端查看', opts);
+  } catch (e) {
+    console.warn('RBM_WEB audit mail failed:', e);
+  }
 }
 
 // ==================== 对外 RPC 接口（统一返回 JSON 字符串） ====================
@@ -1779,6 +2722,40 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
       }
     }
 
+    var eamDoneMap = {};
+    var todayYmd = rbmWebTodayYmd_();
+    if (cfg.WORKORDER_SS_ID) {
+      try {
+        var eqMap = {};
+        if (cfg.ACTIVE_MACHINE_SS_ID) {
+          var eqWs = SpreadsheetApp.openById(cfg.ACTIVE_MACHINE_SS_ID).getSheetByName('Equipment_Number_EAM');
+          if (eqWs) {
+            var eqVals = eqWs.getDataRange().getDisplayValues();
+            var eqH = rbmWebHeaderMap_(eqVals[0] || []);
+            var eqIdx = eqH['设备'];
+            var tagIdx = -1;
+            for (var ec = 0; ec < (eqVals[0] || []).length; ec++) {
+              if (String(eqVals[0][ec] || '').indexOf('机台号') !== -1) { tagIdx = ec; break; }
+            }
+            if (eqIdx !== undefined && tagIdx !== -1) {
+              for (var er = 1; er < eqVals.length; er++) {
+                var eNo = String(eqVals[er][eqIdx] || '').trim();
+                var eTag = String(eqVals[er][tagIdx] || '').trim();
+                if (eNo && eTag) eqMap[eNo] = eTag;
+              }
+            }
+          }
+        }
+        var woWs = SpreadsheetApp.openById(cfg.WORKORDER_SS_ID).getSheetByName('Total_Workorder');
+        if (woWs) {
+          var woVals = woWs.getDataRange().getDisplayValues();
+          eamDoneMap = rbmWebBuildLatestEamDoneMap_(woVals.slice(1), rbmWebHeaderMap_(woVals[0] || []), eqMap, todayYmd);
+        }
+      } catch (eamErr) {
+        console.warn('RBM_WEB 读取 Total_Workorder 失败，跳过 EAM 上次完工提示:', eamErr);
+      }
+    }
+
     var model = rbmWebBuildDashboardModel_({
       devices: devices,
       statusRows: statusRows,
@@ -1786,7 +2763,9 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
       cfg: cfg,
       lastRun: lastRun,
       pmPlanEvents: pmPlanEvents,
-      calendarWarning: calendarWarning
+      calendarWarning: calendarWarning,
+      eamDoneMap: eamDoneMap,
+      todayYmd: todayYmd
     });
     model.ok = true;
     model.user = user;
@@ -1819,6 +2798,20 @@ function submitRbmScheduleConfirm(edsId, edsName, payloadJson) {
     var res = rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr);
     if (!res.ok) return JSON.stringify(res);
 
+    var extraMsg = '';
+    if (res.immediatePmPlanSync) {
+      var syncRes = rbmWebSyncOneRoundToPmPlan_(ss, cfg, res.rows, configsMap, res.roundId, nowStr);
+      if (syncRes.executed) extraMsg = '（已即时回改 PmPlan）';
+      else extraMsg = '（影子模式：待正式开启后同步）';
+      if (res.immediatePmPlanSync === 'dateMove' && !res.needsApproval) {
+        rbmWebSendAuditMail_(
+          cfg,
+          'RBM 已排程纯改期留痕：' + res.roundId,
+          '<p style="font-size:13px;">操作人：' + user.name + '<br>轮次：' + res.roundId + '<br>日期调整：' + (res.prevTargetDate || '-') + ' → <strong>' + res.targetDate + '</strong>（≤30天免审）<br>说明：' + String(payload.reason || '无') + '</p>'
+        );
+      }
+    }
+
     rbmWebWriteLedgerAll_(ledgerSheet, res.rows);
     var modeLabel = rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) ? '正式' : '影子试跑';
     rbmWebAppendLog_(
@@ -1826,7 +2819,7 @@ function submitRbmScheduleConfirm(edsId, edsName, payloadJson) {
       'EDS排程确认',
       modeLabel,
       res.needsApproval ? 'WARN' : 'OK',
-      res.roundId + ' -> ' + res.targetDate + ' (' + res.effectiveDuration + 'h) by ' + user.name,
+      res.roundId + ' -> ' + res.targetDate + ' (' + res.effectiveDuration + 'h) by ' + user.name + extraMsg,
       res.needsApproval ? ('待经理审批: ' + res.approvalReasons.join('、')) : ''
     );
     return JSON.stringify({
@@ -1835,7 +2828,7 @@ function submitRbmScheduleConfirm(edsId, edsName, payloadJson) {
       targetDate: res.targetDate,
       effectiveDuration: res.effectiveDuration,
       needsApproval: res.needsApproval,
-      message: res.message
+      message: res.message + extraMsg
     });
   } catch (e) {
     return JSON.stringify({ ok: false, error: '提交排程确认失败：' + String(e && e.message || e) });
@@ -1861,6 +2854,15 @@ function submitRbmManagerDecision(edsId, edsName, payloadJson) {
     var res = rbmWebApplyManagerDecision_(ledgerRows, payload, user, nowStr);
     if (!res.ok) return JSON.stringify(res);
 
+    var apExtra = '';
+    if (res.immediatePmPlanSync) {
+      var devicesAp = rbmWebParseDevices_(ss.getSheetByName(RBM_WEB_SHEETS.DEVICES).getDataRange().getDisplayValues());
+      var cfgMapAp = {};
+      for (var da = 0; da < devicesAp.length; da++) cfgMapAp[devicesAp[da].configKey] = devicesAp[da];
+      var syncAp = rbmWebSyncOneRoundToPmPlan_(ss, cfg, res.rows, cfgMapAp, res.roundId, nowStr);
+      apExtra = syncAp.executed ? '（已回改 PmPlan）' : '（影子模式：待正式开启后同步）';
+    }
+
     rbmWebWriteLedgerAll_(ledgerSheet, res.rows);
     var modeLabel = rbmWebIsTrueFlag_(cfg.WRITE_TO_PMPLAN) ? '正式' : '影子试跑';
     rbmWebAppendLog_(
@@ -1868,10 +2870,10 @@ function submitRbmManagerDecision(edsId, edsName, payloadJson) {
       'EDS经理审批',
       modeLabel,
       'OK',
-      res.roundId + ' [' + (res.decision === 'approve' ? '批准' : '驳回') + '] by ' + user.name,
+      res.roundId + ' [' + (res.decision === 'approve' ? '批准' : '驳回') + '] by ' + user.name + apExtra,
       String(payload.comment || '').trim()
     );
-    return JSON.stringify({ ok: true, roundId: res.roundId, decision: res.decision, message: res.message });
+    return JSON.stringify({ ok: true, roundId: res.roundId, decision: res.decision, message: res.message + apExtra });
   } catch (e) {
     return JSON.stringify({ ok: false, error: '提交审批结果失败：' + String(e && e.message || e) });
   } finally {
@@ -1989,39 +2991,37 @@ function triggerRbmManualPmPlanSync(edsId, edsName, processCode) {
     var shops = ['TB1', 'TB2'];
     var nowStr = rbmWebNowStr_();
     var insertedCount = 0;
+    var syncedRounds = {};
 
     for (var s = 0; s < shops.length; s++) {
       var shop = shops[s];
       var batch = plan.toInsert.filter(function (x) { return x.workshop === shop; });
-      if (batch.length === 0) continue;
+      var cancelBatch = (plan.toCancelDates || []).filter(function (x) { return x.workshop === shop; });
+      if (batch.length === 0 && cancelBatch.length === 0) continue;
       var targetSheet = pmPlanSs.getSheetByName(shop + ' INJ');
       if (!targetSheet) continue;
       var existing = targetSheet.getDataRange().getValues();
-      var ops = rbmWebPlanMasterUpdates_(existing, batch);
-
-      Object.keys(ops.updates).forEach(function (rowNumStr) {
-        var rn = Number(rowNumStr);
-        targetSheet.getRange(rn, 11, 1, 3).setValues([ops.updates[rowNumStr]]);
-        if (ops.colUUpdates && ops.colUUpdates[rowNumStr]) {
-          targetSheet.getRange(rn, 21, 1, 1).setValue(ops.colUUpdates[rowNumStr]);
-        }
-      });
-      if (ops.appends.length > 0) {
-        targetSheet.getRange(targetSheet.getLastRow() + 1, 1, ops.appends.length, ops.appends[0].length).setValues(ops.appends);
-      }
+      var ops = rbmWebPlanMasterUpdates_(existing, batch, cancelBatch);
+      rbmWebApplyOpsToPmPlanSheet_(targetSheet, ops);
 
       for (var b = 0; b < batch.length; b++) {
         var idx = batch[b].rowIndex;
         ledgerRows[idx].syncStatus = '已插入_' + nowStr;
-        if (ledgerRows[idx].rowRole === '主机' && ledgerRows[idx].status === '待确认') {
-          ledgerRows[idx].status = '已排程';
-        }
+        syncedRounds[batch[b].roundId] = true;
         insertedCount++;
       }
     }
 
     for (var n = 0; n < plan.toMarkNoPlan.length; n++) {
-      ledgerRows[plan.toMarkNoPlan[n].rowIndex].syncStatus = '已标注_' + nowStr + '[此保养不在主计划中]';
+      var np = plan.toMarkNoPlan[n];
+      var npTag = String(np.execScope || '').trim() === '延至下轮' ? '[本轮延至下轮]' : '[此保养不在主计划中]';
+      ledgerRows[np.rowIndex].syncStatus = '已标注_' + nowStr + npTag;
+    }
+
+    for (var sr = 0; sr < ledgerRows.length; sr++) {
+      if (ledgerRows[sr].rowRole === '主机' && ledgerRows[sr].status === '待确认' && syncedRounds[ledgerRows[sr].roundId]) {
+        ledgerRows[sr].status = '已排程';
+      }
     }
 
     if (insertedCount > 0 || plan.toMarkNoPlan.length > 0) {
@@ -2074,6 +3074,15 @@ if (typeof module !== 'undefined') {
     rbmWebNeedsMinorRepeatApproval_: rbmWebNeedsMinorRepeatApproval_,
     rbmWebMergeEquipmentTypes_: rbmWebMergeEquipmentTypes_,
     rbmWebMergeSelectedMachines_: rbmWebMergeSelectedMachines_,
+    rbmWebSanitizeHostTypes_: rbmWebSanitizeHostTypes_,
+    rbmWebBuildPmTypeLabel_: rbmWebBuildPmTypeLabel_,
+    rbmWebBuildPmRemark_: rbmWebBuildPmRemark_,
+    rbmWebComputePriorSkipCounts_: rbmWebComputePriorSkipCounts_,
+    rbmWebBuildLatestEamDoneMap_: rbmWebBuildLatestEamDoneMap_,
+    rbmWebBuildRoundComponents_: rbmWebBuildRoundComponents_,
+    rbmWebSummarizeScope_: rbmWebSummarizeScope_,
+    rbmWebExtractPendingChange_: rbmWebExtractPendingChange_,
+    rbmWebStripPendingChange_: rbmWebStripPendingChange_,
     rbmWebResolveUserAccess_: rbmWebResolveUserAccess_,
     rbmWebParseDevices_: rbmWebParseDevices_,
     rbmWebParseStatus_: rbmWebParseStatus_,

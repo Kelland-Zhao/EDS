@@ -196,6 +196,27 @@
     .cf-cal-chip.chip-approval { background:#ffe3e3; color:#c92a2a; border:1px dashed #fa5252; }
     .cf-cal-chip.chip-minor { background:#e9ecef; color:#495057; }
     .cf-cal-more { font-size:9px; color:#868e96; line-height:1.1; }
+    .cf-scope-panel {
+      background:#f8f9fa; border:1px solid #dee2e6; border-radius:6px; padding:10px 12px;
+    }
+    .cf-scope-grid {
+      display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;
+    }
+    @media (max-width: 768px) { .cf-scope-grid { grid-template-columns:1fr; } }
+    .cf-scope-group {
+      background:#fff; border:1px solid #e9ecef; border-radius:6px; padding:8px 10px;
+    }
+    .cf-comp-item {
+      border:1px solid #e9ecef; border-radius:5px; padding:6px 8px; margin-top:6px; background:#fcfcfd;
+    }
+    .cf-comp-item.is-consec-skip { border-color:#fa5252; background:#fff5f5; }
+    .cf-comp-item.is-skipped { opacity:.8; }
+    .cf-preset-btn.active { background:#E60012; color:#fff; border-color:#E60012; }
+    .cf-preview-box {
+      background:#f8f9fa; border:1px solid #dee2e6; border-radius:6px; padding:8px 10px;
+    }
+    .badge-scope-part { background:#fff3bf; color:#b45309; border:1px solid #ffd8a8; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:600; }
+    .badge-scope-all { background:#ebfbee; color:#2b8a3e; border:1px solid #b2f2bb; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:600; }
   </style>
 </head>
 <body>
@@ -615,10 +636,78 @@
               <div id="cfScaleNote" class="small mt-1 text-muted"></div>
             </div>
             <div class="col-md-6">
-              <label class="form-label fw-semibold mb-1">执行保养时长预览</label>
-              <div class="border rounded px-3 py-2 bg-light d-flex align-items-center justify-content-between">
+              <label class="form-label fw-semibold mb-1">执行保养时长预览（G 列，可按需微调）</label>
+              <div class="border rounded px-3 py-2 bg-light d-flex flex-wrap align-items-center justify-content-between gap-2">
                 <span class="fw-bold fs-6" id="cfEffDurPreview">-</span>
+                <div class="d-flex align-items-center gap-2">
+                  <div class="form-check mb-0">
+                    <input class="form-check-input" type="checkbox" id="cfCustomDurToggle">
+                    <label class="form-check-label small" for="cfCustomDurToggle">手改小时</label>
+                  </div>
+                  <input type="number" id="cfCustomDurInput" class="form-control form-control-sm mono" style="width:74px;" min="1" max="240" step="1" disabled>
+                </div>
                 <span class="small text-muted" id="cfRecentHistory"></span>
+              </div>
+            </div>
+
+            <!-- 方案 B：本轮保养范围选择 -->
+            <div class="col-12 d-none" id="cfScopePanel">
+              <div class="cf-scope-panel">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                  <div class="small fw-bold">
+                    <i class="bi bi-ui-checks-grid text-danger me-1"></i>本轮保养范围选择
+                    <span id="cfScopeSummaryBadge" class="badge-scope-all ms-1">-</span>
+                  </div>
+                  <div class="d-flex flex-wrap gap-1" id="cfPresetBtnGroup">
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 cf-preset-btn" data-preset="all">整单元全做</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 cf-preset-btn" data-preset="auto_host">自动化+主机</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 cf-preset-btn" data-preset="auto_aux">自动化+小机</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 cf-preset-btn" data-preset="auto_only">仅做自动化</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 cf-preset-btn" data-preset="smart">智能推荐</button>
+                  </div>
+                </div>
+                <div id="cfAutoUncheckBox" class="alert alert-warning py-1 px-2 mb-2 small d-none">
+                  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span id="cfAutoUncheckText"></span>
+                    <span class="d-flex gap-1">
+                      <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="btnCfKeepAuto">保留勾选</button>
+                      <button type="button" class="btn btn-sm btn-warning py-0 px-2 fw-semibold" id="btnCfDropAuto">确认取消</button>
+                    </span>
+                  </div>
+                </div>
+                <div class="cf-scope-grid" id="cfScopeGroups"></div>
+                <div id="cfLargeRoundHostWarn" class="alert alert-warning py-1 px-2 mt-2 mb-0 small d-none">
+                  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span><i class="bi bi-exclamation-triangle me-1"></i>当前为大轮（结单校验主机本体完工），如本轮不做主机本体，建议同步切为「改小轮」。</span>
+                    <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2" id="btnCfQuickSmallRound">切换为「改小轮」</button>
+                  </div>
+                </div>
+                <div id="cfMoldSkipHint" class="small text-muted mt-2 d-none">
+                  <i class="bi bi-info-circle me-1"></i>机上模具已设为「延至下轮」：本轮不写入 PmPlan 模具行，每日邮件将同步提醒模具保养组。
+                </div>
+              </div>
+            </div>
+
+            <!-- 拟写入 PmPlan 与 EDS PM_Task 实时预览 -->
+            <div class="col-12 d-none" id="cfDualPreviewBox">
+              <div class="cf-preview-box">
+                <div class="row g-2">
+                  <div class="col-lg-8">
+                    <div class="small fw-bold mb-1"><i class="bi bi-table text-danger me-1"></i>拟写入 PmPlan 实时预览</div>
+                    <div class="table-responsive bg-white border rounded">
+                      <table class="table table-sm mb-0" style="font-size:11px;">
+                        <thead class="table-light">
+                          <tr><th>AEM#</th><th>日期</th><th>G时长</th><th>H保养类型</th><th>K/L/M</th><th>N保养备注</th><th>U选择机台</th></tr>
+                        </thead>
+                        <tbody id="cfPmPlanPreviewBody"></tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div class="col-lg-4">
+                    <div class="small fw-bold mb-1"><i class="bi bi-wrench text-danger me-1"></i>EDS PM_Task 技术员视角</div>
+                    <div class="bg-white border rounded p-2 small" id="cfPmTaskPreviewBody">-</div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -703,6 +792,10 @@
               <span class="text-muted">提交说明 / 历史记录：</span>
               <span id="apSubmittedNote" class="text-dark"></span>
             </div>
+          </div>
+          <div id="apStagedChangeBox" class="alert alert-info py-2 px-3 small d-none">
+            <div class="fw-bold mb-1"><i class="bi bi-arrow-left-right me-1"></i>已排程变更前后对比（审批通过前暂不动原 PmPlan）</div>
+            <div id="apStagedChangeBody"></div>
           </div>
           <div class="mb-3">
             <label class="form-label fw-semibold mb-1">审批结论<span class="req-star">*</span></label>

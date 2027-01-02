@@ -2548,6 +2548,13 @@
     checkAndSetBackground("#Machine2");
     checkAndSetBackground("#Auto");
     checkAndSetBackground("#PmStatus");
+    var scopeRemark = String(global_data["保养备注"] || "").trim();
+    if (scopeRemark) {
+      $("#pmScopeRemarkText").text(scopeRemark);
+      $("#pmScopeRemarkBanner").show();
+    } else {
+      $("#pmScopeRemarkBanner").hide();
+    }
   }
 
   function userID(r) {

@@ -526,9 +526,104 @@ describe('前端脚本语法校验', () => {
     for (const id of [
       'tab-calendar-btn', 'tab-calendar', 'badgeCalendarTab',
       'rbmCalendarGrid', 'fCalWs', 'fCalIncludeMinor',
-      'cfScheduleCheckPanel', 'cfWindowPreview', 'cfOverlapBox', 'cfMiniCalendar', 'cfIncludeMinor'
+      'cfScheduleCheckPanel', 'cfWindowPreview', 'cfOverlapBox', 'cfMiniCalendar', 'cfIncludeMinor',
+      'cfScopePanel', 'cfPresetBtnGroup', 'cfScopeGroups', 'cfCustomDurToggle', 'cfCustomDurInput',
+      'cfDualPreviewBox', 'cfPmPlanPreviewBody', 'cfPmTaskPreviewBody', 'apStagedChangeBox'
     ]) {
       assert.match(html, new RegExp(`id="${id}"`), `缺少元素 #${id}`);
     }
+  });
+  it('PM_Task-js_1.0.html 可通过 vm.Script 语法解析', () => {
+    const html = fs.readFileSync('./PM_Task-js_1.0.html', 'utf8');
+    const js = html.replace(/^\uFEFF/, '').replace(/<\/?script[^>]*>/gi, '');
+    assert.doesNotThrow(() => new vm.Script(js, { filename: 'PM_Task-js_1.0.html' }));
+  });
+});
+
+describe('方案 B：组件级范围、M3模具正则、连续跳过审批与已排程变更分流', () => {
+  const planner = { allowed: true, role: '计划员', name: '小范', sapId: '2001', canConfirm: true, canApprove: false, isManager: false, canCancel: true, canSync: true };
+  const manager = { allowed: true, role: '经理', name: 'Kelland', sapId: '3001', canConfirm: true, canApprove: true, isManager: true, canCancel: true, canSync: true };
+  const cfg6ax = { configKey: 'H2HTB363_常规保养', machine: 'H2HTB363', workshop: 'TB2', level: '常规保养', strategyType: '6AX', status: '在用', durConfig: '32' };
+
+  it('rbmWebParsePmPlanEvents_ 正确识别 M3 开头模具行', () => {
+    const vals = [
+      ['开始日期', '开始时间', 'AEM #', '保养时间', '保养类型', '机型', '类别', '状态', '选择机台'],
+      ['2027-01-25', '08:00:00', 'H2HTB363', '32', '主设备年保养', '6AX', 'PM', '', 'H2HTB363'],
+      ['2027-01-25', '08:00:00', 'M3IM0077', '8', '模具保养', '', 'PM', '', 'M3IM0077']
+    ];
+    const evs = rbm.rbmWebParsePmPlanEvents_(vals, 'TB2', '2027-01-01', '2027-02-01');
+    assert.equal(evs.length, 1);
+    assert.equal(evs[0].moldCode, 'M3IM0077');
+  });
+
+  it('组件级确认：允许仅做自动化+指定小机，允许纯小机轮次，并保留手动调整小时数', () => {
+    const ledger = [
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '主机', assetNo: 'H2HTB363', auxObjNo: 'H2HTB363', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'HIM', type2: 'VIM', autoType: '6AX', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '' },
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '配套小机', assetNo: 'H2HTB363', auxObjNo: 'V2FTA164', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'VIM', type2: 'NA', autoType: 'NA', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '' },
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '配套小机', assetNo: 'H2HTB363', auxObjNo: 'V2FTA264', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'VIM', type2: 'NA', autoType: 'NA', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '' }
+    ];
+    const res = rbm.rbmWebApplyConfirmToLedger_(ledger, { 'H2HTB363_常规保养': cfg6ax }, {
+      roundId: 'H2HTB363_常规保养_02', needAdjust: '否', adjustScale: '不调整', customDuration: 24,
+      components: [
+        { id: 'host_auto:H2HTB363', checked: false },
+        { id: 'host_body:H2HTB363', checked: false },
+        { id: 'aux_body:V2FTA164', checked: true, overrideDate: '2027-01-24' },
+        { id: 'aux_body:V2FTA264', checked: false }
+      ]
+    }, planner, { DELAY_APPROVAL_DAYS: '30' }, '2027-01-02 10:00:00');
+    assert.equal(res.ok, true);
+    assert.equal(res.effectiveDuration, 24);
+    assert.equal(res.rows[0].execScope, '延至下轮');
+    assert.equal(res.rows[1].execScope, '本次执行');
+    assert.equal(res.rows[1].adjustDate, '2027-01-24');
+    assert.equal(res.rows[2].execScope, '延至下轮');
+  });
+
+  it('已排程变更分流：纯改期≤30天免审直改并标记待改期；改范围/时长必走审批且批准前不动原字段', () => {
+    const syncedLedger = [
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '主机', assetNo: 'H2HTB363', auxObjNo: 'H2HTB363', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'HIM', type2: 'NA', autoType: '6AX', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', needAdjust: '否', adjustDate: '', status: '已排程', syncStatus: '已插入_2027-01-03 15:00:00', execScope: '本次执行', actualTypes: 'HIM|NA|6AX', dynamicFlag: '', cancelNote: '' },
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '配套小机', assetNo: 'H2HTB363', auxObjNo: 'V2FTA164', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'VIM', type2: 'NA', autoType: 'NA', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', needAdjust: '否', adjustDate: '', status: '已排程', syncStatus: '已插入_2027-01-03 15:00:00', execScope: '本次执行', actualTypes: 'VIM|NA|NA', dynamicFlag: '', cancelNote: '' }
+    ];
+    // 1. 纯改期 ≤30天：免审直改并置 待改期
+    const rDateMove = rbm.rbmWebApplyConfirmToLedger_(syncedLedger, { 'H2HTB363_常规保养': cfg6ax }, {
+      roundId: 'H2HTB363_常规保养_02', needAdjust: '是', adjustDate: '2027-01-28', adjustScale: '不调整',
+      components: [
+        { id: 'host_auto:H2HTB363', checked: true },
+        { id: 'host_body:H2HTB363', checked: true },
+        { id: 'aux_body:V2FTA164', checked: true }
+      ]
+    }, planner, { DELAY_APPROVAL_DAYS: '30' }, '2027-01-04 09:00:00');
+    assert.equal(rDateMove.ok, true);
+    assert.equal(rDateMove.needsApproval, false);
+    assert.equal(rDateMove.immediatePmPlanSync, 'dateMove');
+    assert.match(rDateMove.rows[0].syncStatus, /^待改期\|2027-01-23\|/);
+
+    // 2. 改范围（取消 V2FTA164）：必走审批，暂存变更且不动原字段
+    const rScope = rbm.rbmWebApplyConfirmToLedger_(syncedLedger, { 'H2HTB363_常规保养': cfg6ax }, {
+      roundId: 'H2HTB363_常规保养_02', needAdjust: '否', adjustScale: '不调整', reason: '现场缺小机备件',
+      components: [
+        { id: 'host_auto:H2HTB363', checked: true },
+        { id: 'host_body:H2HTB363', checked: true },
+        { id: 'aux_body:V2FTA164', checked: false }
+      ]
+    }, planner, { DELAY_APPROVAL_DAYS: '30' }, '2027-01-04 09:30:00');
+    assert.equal(rScope.ok, true);
+    assert.equal(rScope.needsApproval, true);
+    assert.equal(rScope.stagedPostSync, true);
+    assert.equal(rScope.rows[1].execScope, '本次执行'); // 原生效范围未改
+    assert.ok(rbm.rbmWebExtractPendingChange_(rScope.rows[0].cancelNote));
+
+    // 3. 经理驳回：原已排程记录与 PmPlan 保持不变
+    const rRej = rbm.rbmWebApplyManagerDecision_(rScope.rows, { roundId: 'H2HTB363_常规保养_02', decision: 'reject', comment: '不同意跳过' }, manager, '2027-01-04 10:00:00');
+    assert.equal(rRej.ok, true);
+    assert.equal(rRej.rows[1].execScope, '本次执行');
+    assert.equal(rbm.rbmWebExtractPendingChange_(rRej.rows[0].cancelNote), null);
+
+    // 4. 经理批准：应用暂存范围变更并标记待覆写
+    const rApp = rbm.rbmWebApplyManagerDecision_(rScope.rows, { roundId: 'H2HTB363_常规保养_02', decision: 'approve', comment: '同意调整' }, manager, '2027-01-04 10:05:00');
+    assert.equal(rApp.ok, true);
+    assert.equal(rApp.immediatePmPlanSync, 'overwrite');
+    assert.equal(rApp.rows[1].execScope, '延至下轮');
+    assert.match(rApp.rows[0].syncStatus, /^待覆写\|/);
   });
 });

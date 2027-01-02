@@ -8,6 +8,10 @@ var rbmState = {
   expandedHistory: {},
   currentRound: null,
   currentDevice: null,
+  cfComponents: [],
+  cfActivePreset: '',
+  cfAutoUncheckId: '',
+  cfExpandedDateId: '',
   submitting: false,
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth() + 1,
@@ -381,11 +385,15 @@ function rbmSiblingSubRowHtml_(item, colSpan) {
   var html = '<tr class="bg-light"><td colspan="' + colSpan + '" class="p-0"><div class="sibling-wrap">';
   html += '<div class="small fw-semibold text-secondary mb-1"><i class="bi bi-diagram-3 me-1"></i>该轮次展开明细（共 ' + rows.length + ' 行，主机确认会自动继承至空白配套行）</div>';
   html += '<table class="table table-sm table-bordered sibling-table mb-0"><thead><tr>';
-  html += '<th>行角色</th><th>机台/资产号</th><th>配套对象号</th><th>设备类型1</th><th>设备类型2</th><th>自动化类型</th><th>推荐/执行时长</th><th>调整大小轮</th><th>确认/调整日期</th><th>同步状态</th>';
+  html += '<th>行角色</th><th>机台/资产号</th><th>配套对象号</th><th>设备类型1</th><th>设备类型2</th><th>自动化类型</th><th>本轮执行范围</th><th>推荐/执行时长</th><th>调整大小轮</th><th>确认/调整日期</th><th>同步状态</th>';
   html += '</tr></thead><tbody>';
   for (var i = 0; i < rows.length; i++) {
     var s = rows[i];
     var confTxt = s.needAdjust === '是' ? ('调整 ' + (s.adjustDate || '-')) : (s.needAdjust === '否' ? '按计划PM日' : '未填');
+    var scopeTxt = s.execScope || '本次执行';
+    var scopeBadge = scopeTxt === '延至下轮'
+      ? '<span class="badge-d7">' + escRbmHtml(scopeTxt) + '</span>'
+      : (scopeTxt === '本次执行' ? '<span class="badge-ok">' + escRbmHtml(scopeTxt) + '</span>' : '<span class="badge-d1">' + escRbmHtml(scopeTxt) + '</span>');
     html += '<tr>';
     html += '<td>' + (s.rowRole === '主机' ? '<strong class="text-danger">主机</strong>' : escRbmHtml(s.rowRole)) + '</td>';
     html += '<td class="mono">' + escRbmHtml(s.assetNo) + '</td>';
@@ -393,6 +401,7 @@ function rbmSiblingSubRowHtml_(item, colSpan) {
     html += '<td>' + escRbmHtml(s.type1 || '-') + '</td>';
     html += '<td>' + escRbmHtml(s.type2 || '-') + '</td>';
     html += '<td>' + escRbmHtml(s.autoType || '-') + '</td>';
+    html += '<td>' + scopeBadge + '</td>';
     html += '<td>' + escRbmHtml((s.duration || '-') + 'h / ' + (s.effectiveDuration || s.duration || '-') + 'h') + '</td>';
     html += '<td>' + escRbmHtml(s.adjustScale || '不调整') + '</td>';
     html += '<td>' + escRbmHtml(confTxt) + '</td>';
@@ -485,7 +494,11 @@ function rbmRenderPendingTable_() {
     html += '<td><div class="mono">' + escRbmHtml(it.triggerDate || '-') + '</div><div class="small text-muted">' + escRbmHtml(it.triggerReason || '-') + '</div></td>';
     html += '<td><div class="mono fw-semibold">' + escRbmHtml(it.d0 || '-') + '</div><div class="mt-1">' + rbmOverdueBadge_(it.isOverdue, it.overdueDays, it.alertLevel) + '</div></td>';
     html += '<td class="mono">' + escRbmHtml(it.planDate || '-') + '</td>';
-    html += '<td>' + rbmScaleDurHtml_(it) + '<div class="small text-muted">共 ' + it.siblingCount + ' 行</div></td>';
+    var scopeInfo = it.scopeSummary || {};
+    var scopeHtml = scopeInfo.summaryText && scopeInfo.totalCount > 1
+      ? ('<div class="mt-1"><span class="' + (scopeInfo.isPartial ? 'badge-scope-part' : 'badge-scope-all') + '">' + escRbmHtml(scopeInfo.summaryText) + '</span></div>')
+      : ('<div class="small text-muted">共 ' + it.siblingCount + ' 行</div>');
+    html += '<td>' + rbmScaleDurHtml_(it) + scopeHtml + '</td>';
     html += '<td>' + confirmHtml + '</td>';
     html += '<td>' + (approvalHtml || '<span class="text-muted">-</span>') + '</td>';
     html += '<td style="white-space:nowrap;">' + actions + '</td>';
@@ -562,7 +575,7 @@ function rbmRenderHistoryTable_() {
     var actions = '';
     if (it.status === '已排程') {
       if (u.canConfirm) {
-        actions += '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 me-1 btn-open-confirm" data-rid="' + escRbmHtml(it.roundId) + '">改期</button>';
+        actions += '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 me-1 btn-open-confirm" data-rid="' + escRbmHtml(it.roundId) + '">改期/改范围</button>';
       }
       if (u.canCancel) {
         actions += '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 btn-open-cancel" data-rid="' + escRbmHtml(it.roundId) + '">取消</button>';
@@ -847,6 +860,16 @@ function rbmOpenConfirmModal_(roundId) {
   $('#cfReason').val('');
   $('#cfManagerDirectApprove').prop('checked', false);
 
+  // 初始化方案 B 组件级勾选项
+  rbmState.cfComponents = (it.components || []).map(function (c) { return Object.assign({}, c); });
+  rbmState.cfActivePreset = '';
+  rbmState.cfAutoUncheckId = '';
+  rbmState.cfExpandedDateId = '';
+  var hasManualInit = it.effectiveDuration !== '' && it.effectiveDuration !== undefined &&
+    Number(it.effectiveDuration) > 0 && Number(it.effectiveDuration) !== Number(it.recommendedDur) && !it.adjustScale;
+  $('#cfCustomDurToggle').prop('checked', hasManualInit);
+  $('#cfCustomDurInput').prop('disabled', !hasManualInit).val(it.effectiveDuration || it.recommendedDur || '');
+
   var today = rbmTodayLocalYmd_();
   var anchorDate = it.adjustDate || (it.planDate && it.planDate >= today ? it.planDate : today);
   var ap = String(anchorDate).split('-');
@@ -900,7 +923,18 @@ function rbmUpdateConfirmLivePreview_(syncMonth) {
     if (adjScale === '改大轮') effDur = it.majorDur;
     else if (adjScale === '改小轮') effDur = it.minorDur;
   }
-  $('#cfEffDurPreview').text((it.recommendedDur || '-') + 'h' + (effDur !== it.recommendedDur ? (' → ' + effDur + 'h') : ''));
+  var customDurOn = $('#cfCustomDurToggle').prop('checked');
+  $('#cfCustomDurInput').prop('disabled', !customDurOn);
+  if (customDurOn) {
+    var cdVal = Number($('#cfCustomDurInput').val());
+    if (!isNaN(cdVal) && cdVal > 0 && cdVal <= 240) effDur = cdVal;
+  } else {
+    $('#cfCustomDurInput').val(effDur || '');
+  }
+  $('#cfEffDurPreview').text((it.recommendedDur || '-') + 'h' + (Number(effDur) !== Number(it.recommendedDur) ? (' → ' + effDur + 'h') : ''));
+
+  // 渲染方案 B 组件级范围与双预览
+  var scopeMeta = rbmRenderScopeAndPreview_(it, targetDate, effDur);
 
   // 同车间排程占用实时检查（早班 08:00 连续小时）
   var includeMinor = $('#cfIncludeMinor').prop('checked');
@@ -948,6 +982,16 @@ function rbmUpdateConfirmLivePreview_(syncMonth) {
   if (adjScale === '改小轮' && it.consecutiveSmallRisk) {
     warnings.push('将形成连续 2 轮小轮，须经理审批');
   }
+  if (scopeMeta && scopeMeta.consecSkipLabels && scopeMeta.consecSkipLabels.length > 0) {
+    warnings.push('连续 2 轮延至下轮（' + scopeMeta.consecSkipLabels.join('、') + '）');
+  }
+  if (it.status === '已排程' && scopeMeta) {
+    var origSig = rbmCalcClientCompSig_(it.components || []);
+    var curSig = rbmCalcClientCompSig_(rbmState.cfComponents || []);
+    var prevDur = Number(it.effectiveDuration || it.recommendedDur || 0);
+    if (origSig !== curSig) warnings.push('已排程范围变更（须经理审批后再回改 PmPlan）');
+    if (Number(effDur) !== prevDur) warnings.push('已排程停机时长变更 ' + prevDur + 'h → ' + effDur + 'h（须经理审批）');
+  }
 
   if (warnings.length > 0) {
     $('#cfApprovalWarnBox').removeClass('d-none');
@@ -975,15 +1019,24 @@ function rbmSubmitConfirm_() {
     Swal.fire({ icon: 'warning', title: '请填写调整日期' });
     return;
   }
+  var customDurOn = $('#cfCustomDurToggle').prop('checked');
   var payload = {
     processCode: rbmState.activeProcessCode,
     roundId: rbmState.currentRound.roundId,
     needAdjust: needAdj,
     adjustDate: adjustDate,
     adjustScale: $('#cfAdjustScale').val() || '不调整',
+    customDuration: customDurOn ? Number($('#cfCustomDurInput').val()) : '',
+    components: (rbmState.cfComponents || []).map(function (c) {
+      return { id: c.id, checked: !!c.checked, overrideDate: c.overrideDate || '' };
+    }),
     reason: String($('#cfReason').val() || '').trim(),
     managerDirectApprove: $('#cfManagerDirectApprove').prop('checked')
   };
+  if (payload.components.length > 0 && payload.components.every(function (c) { return !c.checked; })) {
+    Swal.fire({ icon: 'warning', title: '请至少勾选 1 个保养对象' });
+    return;
+  }
   var actor = getRbmActor_();
   rbmState.submitting = true;
   rbmShowLoading_('正在提交排程确认...');
@@ -1017,6 +1070,17 @@ function rbmOpenApprovalModal_(roundId) {
   $('#apDates').text((it.d0 || '-') + ' → ' + (it.targetDate || '-'));
   $('#apScaleDur').text((it.adjustScale || '不调整') + ' / ' + (it.effectiveDuration || it.recommendedDur || '-') + 'h');
   $('#apSubmittedNote').text(it.cancelNote || '无');
+  if (it.pendingChange) {
+    var pc = it.pendingChange;
+    var diffHtml = '<div><strong>日期：</strong>' + escRbmHtml(pc.prevDate || '-') + ' → <strong>' + escRbmHtml(pc.nextTargetDate || '-') + '</strong></div>'
+      + '<div><strong>时长：</strong>' + escRbmHtml(pc.prevDur || '-') + 'h → <strong>' + escRbmHtml(pc.nextEffectiveDuration || '-') + 'h</strong></div>'
+      + '<div><strong>范围：</strong>' + escRbmHtml(pc.prevScopeText || '-') + ' → <strong>' + escRbmHtml(pc.nextScopeText || '-') + '</strong></div>'
+      + '<div class="text-muted mt-1">提报人：' + escRbmHtml(pc.submittedBy || '-') + ' · 原因：' + escRbmHtml(pc.reason || '-') + '</div>';
+    $('#apStagedChangeBody').html(diffHtml);
+    $('#apStagedChangeBox').removeClass('d-none');
+  } else {
+    $('#apStagedChangeBox').addClass('d-none').find('#apStagedChangeBody').empty();
+  }
   $('input[name="apDecision"]').prop('checked', false);
   $('#apComment').val('');
   bootstrap.Modal.getOrCreateInstance(document.getElementById('approvalModal')).show();
@@ -1272,7 +1336,65 @@ $(function () {
   });
 
   // 弹窗联动与提交
-  $('input[name="cfNeedAdjust"], #cfAdjustScale, #cfIncludeMinor').on('change input', function () {
+  $('input[name="cfNeedAdjust"], #cfAdjustScale, #cfIncludeMinor, #cfCustomDurToggle').on('change input', function () {
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#cfCustomDurInput').on('input change', function () {
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#cfPresetBtnGroup').on('click', '.cf-preset-btn', function () {
+    rbmApplyScopePreset_($(this).data('preset'));
+  });
+  $(document).on('change', '.cf-comp-chk', function () {
+    var cid = String($(this).data('cid') || '');
+    var comp = (rbmState.cfComponents || []).find(function (c) { return c.id === cid; });
+    if (!comp) return;
+    if (comp.alwaysRecommended && !this.checked) {
+      rbmState.cfAutoUncheckId = cid;
+      this.checked = true;
+      rbmUpdateConfirmLivePreview_(false);
+      return;
+    }
+    comp.checked = !!this.checked;
+    if (!comp.checked) {
+      comp.overrideDate = '';
+      if (rbmState.cfExpandedDateId === cid) rbmState.cfExpandedDateId = '';
+    }
+    rbmState.cfActivePreset = '';
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#btnCfKeepAuto').on('click', function () {
+    rbmState.cfAutoUncheckId = '';
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#btnCfDropAuto').on('click', function () {
+    var cid = rbmState.cfAutoUncheckId;
+    var comp = (rbmState.cfComponents || []).find(function (c) { return c.id === cid; });
+    if (comp) comp.checked = false;
+    rbmState.cfAutoUncheckId = '';
+    rbmState.cfActivePreset = '';
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $(document).on('click', '.btn-cf-comp-date', function () {
+    var cid = String($(this).data('cid') || '');
+    rbmState.cfExpandedDateId = (rbmState.cfExpandedDateId === cid) ? '' : cid;
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $(document).on('change', '.cf-comp-override-date', function () {
+    var cid = String($(this).data('cid') || '');
+    var comp = (rbmState.cfComponents || []).find(function (c) { return c.id === cid; });
+    if (comp) comp.overrideDate = String($(this).val() || '');
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $(document).on('click', '.btn-cf-comp-clear-date', function () {
+    var cid = String($(this).data('cid') || '');
+    var comp = (rbmState.cfComponents || []).find(function (c) { return c.id === cid; });
+    if (comp) comp.overrideDate = '';
+    rbmState.cfExpandedDateId = '';
+    rbmUpdateConfirmLivePreview_(false);
+  });
+  $('#btnCfQuickSmallRound').on('click', function () {
+    $('#cfAdjustScale').val('改小轮');
     rbmUpdateConfirmLivePreview_(false);
   });
   $('#cfAdjustDate').on('change input', function () {
@@ -1326,4 +1448,182 @@ $(function () {
   var initActor = getRbmActor_();
   rbmLoadDashboard_(initActor.process === 'INJ' || initActor.process === 'IM' ? 'INJ' : '');
 });
+
+// ==================== 方案 B 组件级范围渲染与双预览纯逻辑 ====================
+
+function rbmCalcClientCompSig_(comps) {
+  return (comps || []).map(function (c) {
+    return c.id + '=' + (c.checked ? '1' : '0') + '@' + (c.overrideDate || '');
+  }).sort().join(';');
+}
+
+function rbmApplyScopePreset_(preset) {
+  rbmState.cfActivePreset = preset;
+  rbmState.cfAutoUncheckId = '';
+  rbmState.cfExpandedDateId = '';
+  (rbmState.cfComponents || []).forEach(function (c) {
+    c.overrideDate = '';
+    if (preset === 'all') c.checked = true;
+    else if (preset === 'auto_host') c.checked = (c.group === 'auto' || c.group === 'host');
+    else if (preset === 'auto_aux') c.checked = (c.group === 'auto' || c.group === 'aux');
+    else if (preset === 'auto_only') c.checked = (c.group === 'auto');
+    else if (preset === 'smart') c.checked = (c.group === 'auto' || c.priorSkipCount >= 1 || c.overdue12m);
+  });
+  rbmUpdateConfirmLivePreview_(false);
+}
+
+function rbmClientPmTypeLabel_(level, strategyType, toks, isMold) {
+  if (isMold) return '模具预防性保养';
+  var clean = (toks || []).filter(function (x) { return x && x.toUpperCase() !== 'NA'; });
+  var up = clean.map(function (x) { return x.toUpperCase(); });
+  if (level === '月保' || (clean.length === 1 && clean[0] === '模内机械手')) return '模内机械手月保养';
+  var parts = [];
+  if (up.some(function (t) { return ['HIM', 'VIM', 'FCS', 'ENG', 'ADEC'].indexOf(t) !== -1; })) parts.push('主设备年保养');
+  if (up.some(function (t) { return t === '6AX' || t === '5AX'; })) parts.push('机械手自动化半年度保养');
+  else if (up.some(function (t) { return t === '3AX' || t === 'V3AX'; })) parts.push('机械手自动化季度保养');
+  if (clean.indexOf('模内机械手') !== -1) parts.push('模内机械手月保养');
+  return parts.length ? parts.join('&') : (strategyType ? '设备预防性保养' : '-');
+}
+
+function rbmRenderScopeAndPreview_(it, targetDate, effDur) {
+  var comps = rbmState.cfComponents || [];
+  if (comps.length < 2) {
+    $('#cfScopePanel').addClass('d-none');
+    $('#cfDualPreviewBox').addClass('d-none');
+    return { consecSkipLabels: [] };
+  }
+  $('#cfScopePanel').removeClass('d-none');
+  $('#cfDualPreviewBox').removeClass('d-none');
+
+  $('#cfPresetBtnGroup .cf-preset-btn').each(function () {
+    $(this).toggleClass('active', $(this).data('preset') === rbmState.cfActivePreset);
+  });
+
+  if (rbmState.cfAutoUncheckId) {
+    var uc = comps.find(function (c) { return c.id === rbmState.cfAutoUncheckId; });
+    if (uc) {
+      $('#cfAutoUncheckText').text('确定取消常驻自动化项「' + uc.label + '」？自动化通常每轮必做，取消后仍可仅排程小机或模具。');
+      $('#cfAutoUncheckBox').removeClass('d-none');
+    } else $('#cfAutoUncheckBox').addClass('d-none');
+  } else {
+    $('#cfAutoUncheckBox').addClass('d-none');
+  }
+
+  var groups = [
+    { key: 'auto', title: '① 自动化保养（默认常驻）', tag: '每轮常规必做' },
+    { key: 'host', title: '② 主机本体（大机）', tag: '可独立开关' },
+    { key: 'aux', title: '③ 配套小机（逐台勾选）', tag: '支持单独排期' },
+    { key: 'mold', title: '④ 机上模具', tag: '跳过将通知模具组' }
+  ];
+  var gHtml = '';
+  var consecSkipLabels = [];
+  var checkedCnt = 0;
+  var skippedParts = { auto: 0, host: 0, aux: 0, mold: 0 };
+
+  groups.forEach(function (g) {
+    var list = comps.filter(function (c) { return c.group === g.key; });
+    if (list.length === 0) return;
+    gHtml += '<div class="cf-scope-group">';
+    gHtml += '<div class="d-flex justify-content-between align-items-center small"><span class="fw-bold">' + escRbmHtml(g.title) + '</span><span class="text-muted" style="font-size:10.5px;">' + escRbmHtml(g.tag) + '</span></div>';
+    list.forEach(function (c) {
+      if (c.checked) checkedCnt++;
+      else skippedParts[c.group]++;
+      var isConsec = !c.checked && c.priorSkipCount >= 1;
+      if (isConsec) consecSkipLabels.push(c.label);
+      var eamTxt = c.lastEamDate
+        ? ('上次EAM：' + c.lastEamDate + (c.monthsAgo !== null ? ('（' + c.monthsAgo + '月前）') : ''))
+        : (c.group === 'mold' ? '按台账追踪' : '暂无EAM记录');
+      var flags = '';
+      if (c.alwaysRecommended) flags += ' <span class="badge bg-success-subtle text-success border">每轮必做</span>';
+      if (c.overdue12m) flags += ' <span class="badge bg-danger-subtle text-danger border">超期建议做</span>';
+      if (c.priorSkipCount >= 1) flags += ' <span class="badge bg-warning-subtle text-warning border">上轮未做</span>';
+      var stBadge = isConsec
+        ? '<span class="badge bg-danger">连续2轮跳过·需审批</span>'
+        : (c.checked ? '<span class="badge bg-success">本次执行</span>' : '<span class="badge bg-warning text-dark">延至下轮</span>');
+
+      gHtml += '<div class="cf-comp-item' + (isConsec ? ' is-consec-skip' : (c.checked ? '' : ' is-skipped')) + '">';
+      gHtml += '<div class="d-flex justify-content-between align-items-start gap-2">';
+      gHtml += '<label class="d-flex align-items-start gap-2 mb-0 flex-grow-1" style="cursor:pointer;">';
+      gHtml += '<input type="checkbox" class="form-check-input mt-1 cf-comp-chk" data-cid="' + escRbmHtml(c.id) + '" ' + (c.checked ? 'checked' : '') + '>';
+      gHtml += '<span class="small"><span class="fw-semibold">' + escRbmHtml(c.label) + '</span> <span class="mono text-muted">[' + escRbmHtml(c.codeTag) + ']</span>' + flags + '<div class="text-muted" style="font-size:10.5px;">' + escRbmHtml(eamTxt) + '</div></span>';
+      gHtml += '</label>';
+      gHtml += '<div class="text-end" style="white-space:nowrap;">' + stBadge;
+      if (c.group === 'aux' && c.checked) {
+        gHtml += '<div><button type="button" class="btn btn-link btn-sm p-0 mt-1 btn-cf-comp-date" style="font-size:10.5px;" data-cid="' + escRbmHtml(c.id) + '">' + (c.overrideDate ? c.overrideDate.slice(5) : '单独排期') + '</button></div>';
+      }
+      gHtml += '</div></div>';
+      if (c.group === 'aux' && c.checked && rbmState.cfExpandedDateId === c.id) {
+        gHtml += '<div class="mt-1 pt-1 border-top d-flex align-items-center gap-1 small">'
+          + '<span class="text-muted">单独日期：</span>'
+          + '<input type="date" class="form-control form-control-sm py-0 cf-comp-override-date mono" style="width:132px;font-size:11px;" data-cid="' + escRbmHtml(c.id) + '" value="' + escRbmHtml(c.overrideDate || targetDate || '') + '">'
+          + '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 btn-cf-comp-clear-date" data-cid="' + escRbmHtml(c.id) + '">随主日</button>'
+          + '</div>';
+      }
+      gHtml += '</div>';
+    });
+    gHtml += '</div>';
+  });
+  $('#cfScopeGroups').html(gHtml);
+
+  var skText = [];
+  if (skippedParts.auto) skText.push(skippedParts.auto + '自动化');
+  if (skippedParts.host) skText.push('主机');
+  if (skippedParts.aux) skText.push(skippedParts.aux + '小机');
+  if (skippedParts.mold) skText.push('模具');
+  var sumText = skText.length ? ('部分 ' + checkedCnt + '/' + comps.length + '（延 ' + skText.join('+') + '）') : ('全选 ' + checkedCnt + '/' + comps.length);
+  $('#cfScopeSummaryBadge').attr('class', (skText.length ? 'badge-scope-part' : 'badge-scope-all') + ' ms-1').text(sumText);
+
+  var hostBodyComp = comps.find(function (c) { return c.group === 'host'; });
+  var isMajorStrategy = (it.strategyType === '3AX' && Number(effDur) >= 32) || (it.strategyType === 'FCS & ENG' && Number(effDur) >= 56) || it.strategyType === 'HIM Auto';
+  if (hostBodyComp && !hostBodyComp.checked && isMajorStrategy && it.hasAlternating && ($('#cfAdjustScale').val() || '') !== '改小轮') {
+    $('#cfLargeRoundHostWarn').removeClass('d-none');
+  } else {
+    $('#cfLargeRoundHostWarn').addClass('d-none');
+  }
+  $('#cfMoldSkipHint').toggleClass('d-none', skippedParts.mold === 0);
+
+  // 实时 PmPlan 预览
+  var execLabels = comps.filter(function (c) { return c.checked; }).map(function (c) { return c.auxObjNo + '(' + c.codeTag + ')'; });
+  var skipLabels = comps.filter(function (c) { return !c.checked; }).map(function (c) { return c.auxObjNo + '(' + c.codeTag + ')'; });
+  var remarkTxt = '执行：' + (execLabels.join(', ') || '无') + (skipLabels.length ? ('｜延至下轮：' + skipLabels.join(', ')) : '');
+
+  var devByDate = {};
+  var moldRows = [];
+  comps.filter(function (c) { return c.checked; }).forEach(function (c) {
+    var dt = c.overrideDate || targetDate || '-';
+    if (c.group === 'mold') moldRows.push({ aem: c.assetNo, date: dt, dur: effDur || it.recommendedDur, aux: c.auxObjNo });
+    else {
+      if (!devByDate[dt]) devByDate[dt] = [];
+      devByDate[dt].push(c);
+    }
+  });
+  var pBody = '';
+  Object.keys(devByDate).sort().forEach(function (dt) {
+    var list = devByDate[dt];
+    var toks = [];
+    var auxs = [];
+    list.forEach(function (c) {
+      String(c.codeTag || '').split('/').forEach(function (t) { if (t && t !== 'NA' && toks.indexOf(t) === -1) toks.push(t); });
+      if (auxs.indexOf(c.auxObjNo) === -1) auxs.push(c.auxObjNo);
+    });
+    var t1 = toks.filter(function (t) { return ['HIM', 'VIM', 'FCS', 'ENG', 'ADEC'].indexOf(t) !== -1; }).join('/') || 'NA';
+    var au = toks.filter(function (t) { return ['6AX', '5AX', '3AX', 'V3AX', '模内机械手'].indexOf(t) !== -1; }).join('/') || 'NA';
+    var hLabel = rbmClientPmTypeLabel_(it.level, it.strategyType, toks, false);
+    pBody += '<tr><td class="mono fw-semibold">' + escRbmHtml(it.machine) + '</td><td class="mono">' + escRbmHtml(dt) + '</td><td class="mono">' + escRbmHtml(effDur || '-') + 'h</td><td>' + escRbmHtml(hLabel) + '</td><td class="mono">' + escRbmHtml(t1 + '/NA/' + au) + '</td><td>' + escRbmHtml(remarkTxt) + '</td><td class="mono">' + escRbmHtml(auxs.join('/')) + '</td></tr>';
+  });
+  moldRows.forEach(function (mr) {
+    pBody += '<tr><td class="mono fw-semibold">' + escRbmHtml(mr.aem) + '</td><td class="mono">' + escRbmHtml(mr.date) + '</td><td class="mono">' + escRbmHtml(mr.dur) + 'h</td><td>模具预防性保养</td><td class="mono">NA/NA/NA</td><td>执行：' + escRbmHtml(mr.aem) + '</td><td class="mono">' + escRbmHtml(mr.aux) + '</td></tr>';
+  });
+  $('#cfPmPlanPreviewBody').html(pBody || '<tr><td colspan="7" class="text-center text-muted py-2">未勾选任何对象</td></tr>');
+
+  var execAux = comps.filter(function (c) { return c.checked && (c.group === 'aux' || c.parentAux); }).map(function (c) { return c.auxObjNo + '(' + c.codeTag + ')'; });
+  var skipAux = comps.filter(function (c) { return !c.checked && c.group === 'aux'; }).map(function (c) { return c.auxObjNo; });
+  $('#cfPmTaskPreviewBody').html(
+    '<div class="fw-semibold mono">' + escRbmHtml(it.machine) + ' · ' + escRbmHtml(targetDate || '-') + '</div>'
+    + '<div class="mt-1"><strong>包含小机：</strong>' + escRbmHtml(execAux.join('、') || '无') + '</div>'
+    + '<div><strong>明确不做：</strong>' + escRbmHtml(skipAux.join('、') || '无') + (skippedParts.mold ? '（模具延至下轮）' : '') + '</div>'
+  );
+
+  return { consecSkipLabels: consecSkipLabels };
+}
 </script>
