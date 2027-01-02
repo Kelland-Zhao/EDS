@@ -759,4 +759,51 @@ describe('方案 B：组件级范围、M3模具正则、连续跳过审批与已
     assert.equal(confRes.rows[1].type2, 'NA');
     assert.equal(confRes.rows[1].actualTypes, '自动模动模年度保养|NA|NA');
   });
+
+  it('5重守卫实时叠加 11 表 Workcenter：清理 V2FTA264 等旧污染行机械手选项，确认时落库干净类型', () => {
+    const devices = [
+      { configKey: 'H2HTB363_常规保养', machine: 'H2HTB363', workshop: 'TB2', level: '常规保养', strategyType: '6AX', status: '在用', durConfig: '32' }
+    ];
+    const machineMasterMap = rbm.rbmWebParseMachineMasterTypeMap_([
+      ['Workcenter', '机型', '设备类型1', '设备类型2', '自动化类型'],
+      ['H2HTB363', '6AX', 'HIM', 'NA', '6AX'],
+      ['H2HTB363', '6AX', 'WRONG', 'WRONG', 'WRONG'], // 重复机台保留首行
+      ['V2FTA264', '6AX', 'VIM', 'NA', 'NA']
+    ]);
+    const pollutedLedger = [
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '主机', assetNo: 'H2HTB363', auxObjNo: 'H2HTB363', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'HIM', type2: 'VIM', autoType: '6AX', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', execScope: '', actualTypes: '', cancelNote: '', dynamicFlag: '' },
+      { roundId: 'H2HTB363_常规保养_02', configKey: 'H2HTB363_常规保养', rowRole: '配套小机', assetNo: 'H2HTB363', auxObjNo: 'V2FTA264', roundNo: 2, level: '常规保养', strategyType: '6AX', duration: 32, effectiveDuration: 32, type1: 'HIM', type2: 'VIM', autoType: '6AX', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', execScope: '', actualTypes: '', cancelNote: '', dynamicFlag: '' }
+    ];
+
+    const model = rbm.rbmWebBuildDashboardModel_({
+      devices, statusRows: [], ledgerRows: pollutedLedger,
+      cfg: { WRITE_TO_PMPLAN: 'FALSE' }, moldInfoMap: {}, machineMasterMap, todayYmd: '2027-01-03'
+    });
+    const round = model.pendingRounds[0];
+    assert.deepEqual([round.siblings[0].type1, round.siblings[0].type2, round.siblings[0].autoType], ['HIM', 'NA', '6AX']);
+    assert.deepEqual([round.siblings[1].type1, round.siblings[1].type2, round.siblings[1].autoType], ['VIM', 'NA', 'NA']);
+    assert.equal(round.components.some(c => c.id === 'aux_auto:V2FTA264'), false);
+    assert.ok(round.components.some(c => c.id === 'aux_body:V2FTA264' && c.codeTag === 'VIM'));
+
+    // 确认提交时同步修正为干净类型
+    const confRes = rbm.rbmWebApplyConfirmToLedger_(pollutedLedger, { 'H2HTB363_常规保养': devices[0] }, {
+      roundId: 'H2HTB363_常规保养_02', needAdjust: '否', adjustScale: '不调整',
+      components: [
+        { id: 'host_auto:H2HTB363', checked: true },
+        { id: 'host_body:H2HTB363', checked: true },
+        { id: 'aux_body:V2FTA264', checked: true }
+      ]
+    }, planner, { DELAY_APPROVAL_DAYS: '30' }, '2027-01-03 10:00:00', {}, machineMasterMap);
+    assert.equal(confRes.ok, true);
+    assert.equal(confRes.rows[0].actualTypes, 'HIM|NA|6AX');
+    assert.equal(confRes.rows[1].actualTypes, 'VIM|NA|NA');
+
+    // 已排程/人工覆盖行不受影响
+    const scheduled = pollutedLedger.map(r => Object.assign({}, r, { status: '已排程', syncStatus: '已插入_2027' }));
+    const mSched = rbm.rbmWebBuildDashboardModel_({
+      devices, statusRows: [], ledgerRows: scheduled,
+      cfg: { WRITE_TO_PMPLAN: 'FALSE' }, moldInfoMap: {}, machineMasterMap, todayYmd: '2027-01-03'
+    });
+    assert.equal(mSched.historyRounds[0].siblings[1].autoType, '6AX');
+  });
 });

@@ -116,25 +116,61 @@ function rbmWebResolveMoldTypesForRound_(moldInfo, roundMeta, isMajor) {
   return [t1, t2, auto];
 }
 
-function rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, moldInfoMap) {
+function rbmWebParseMachineMasterTypeMap_(values) {
+  var map = {};
+  if (!values || values.length <= 1) return map;
+  var h = rbmWebHeaderMap_(values[0] || []);
+  var wcIdx = h['Workcenter'];
+  var t1Idx = h['设备类型1'];
+  var t2Idx = h['设备类型2'];
+  var autoIdx = h['自动化类型'];
+  if (wcIdx === undefined || t1Idx === undefined || t2Idx === undefined || autoIdx === undefined) {
+    return map;
+  }
+  function normTok(v) {
+    var s = String(v || '').trim();
+    return (!s || s.toUpperCase() === 'NULL') ? 'NA' : s;
+  }
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i] || [];
+    var wc = String(row[wcIdx] || '').trim();
+    if (!wc || map[wc]) continue; // 重复机台保留首行，与 INJ_MachineMaster / RBM_Engine_V2 一致
+    var raw1 = String(row[t1Idx] || '').trim();
+    var raw2 = String(row[t2Idx] || '').trim();
+    var rawA = String(row[autoIdx] || '').trim();
+    if (raw1 || raw2 || rawA) {
+      map[wc] = [normTok(raw1), normTok(raw2), normTok(rawA)];
+    }
+  }
+  return map;
+}
+
+function rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, moldInfoMap, machineMasterMap) {
   var list = (ledgerRows || []).map(function (r) { return Object.assign({}, r); });
   var molds = moldInfoMap || {};
+  var machines = machineMasterMap || {};
   var hasMolds = Object.keys(molds).length > 0;
-  if (!hasMolds) return list;
+  var hasMachines = Object.keys(machines).length > 0;
+  if (!hasMolds && !hasMachines) return list;
 
-  var hostByRound = {};
-  for (var i = 0; i < list.length; i++) {
-    if (list[i].rowRole === '主机') hostByRound[list[i].roundId] = list[i];
+  function normTok(v) {
+    var s = String(v || '').trim();
+    return (!s || s.toUpperCase() === 'NULL') ? 'NA' : s;
   }
-
-  for (var j = 0; j < list.length; j++) {
-    var r = list[j];
-    if (r.rowRole !== '模具') continue;
-    var host = hostByRound[r.roundId];
-    if (!host) continue;
-
-    // 5 重守卫：仅刷新待确认、未同步、无人工覆盖、无暂存待审变更、非待经理审批的模具行
-    var hostSafe = (
+  function isRowSafe(row) {
+    return (
+      row.status === '待确认' &&
+      !String(row.syncStatus || '').trim() &&
+      !String(row.execScope || '').trim() &&
+      !String(row.actualTypes || '').trim() &&
+      String(row.cancelNote || '').indexOf(RBM_WEB_PENDING_CHANGE_PREFIX) === -1 &&
+      String(row.status || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) === -1 &&
+      String(row.approvalNote || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) === -1 &&
+      String(row.cancelNote || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) === -1
+    );
+  }
+  function isHostContextSafe(host) {
+    return (
       host.status === '待确认' &&
       !String(host.syncStatus || '').trim() &&
       String(host.cancelNote || '').indexOf(RBM_WEB_PENDING_CHANGE_PREFIX) === -1 &&
@@ -142,16 +178,42 @@ function rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, moldInfoMap) {
       String(host.approvalNote || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) === -1 &&
       String(host.cancelNote || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) === -1
     );
-    var moldSafe = (
-      r.status === '待确认' &&
-      !String(r.syncStatus || '').trim() &&
-      !String(r.execScope || '').trim() &&
-      !String(r.actualTypes || '').trim() &&
-      String(r.cancelNote || '').indexOf(RBM_WEB_PENDING_CHANGE_PREFIX) === -1 &&
-      String(r.status || '').indexOf(RBM_WEB_PENDING_APPROVAL_TAG) === -1
-    );
-    if (!hostSafe || !moldSafe) continue;
+  }
 
+  // 第一遍：5重守卫刷新主机行（优先读 11 表 Workcenter 并剥离主机冗余 VIM）
+  var hostByRound = {};
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].rowRole === '主机') {
+      var hRow = list[i];
+      if (hasMachines && isRowSafe(hRow) && machines[hRow.assetNo]) {
+        var liveH = machines[hRow.assetNo];
+        var cleanH = rbmWebSanitizeHostTypes_('主机', liveH[0], liveH[1], liveH[2]);
+        hRow.type1 = cleanH[0];
+        hRow.type2 = cleanH[1];
+        hRow.autoType = cleanH[2];
+      }
+      hostByRound[hRow.roundId] = hRow;
+    }
+  }
+
+  // 第二遍：5重守卫刷新模具行与配套小机行（严禁小机回退继承主机）
+  for (var j = 0; j < list.length; j++) {
+    var r = list[j];
+    if (r.rowRole !== '模具' && r.rowRole !== '配套小机') continue;
+    var host = hostByRound[r.roundId];
+    if (!host || !isHostContextSafe(host) || !isRowSafe(r)) continue;
+
+    if (r.rowRole === '配套小机') {
+      if (hasMachines && machines[r.auxObjNo]) {
+        var liveA = machines[r.auxObjNo];
+        r.type1 = normTok(liveA[0]);
+        r.type2 = normTok(liveA[1]);
+        r.autoType = normTok(liveA[2]);
+      }
+      continue;
+    }
+
+    if (!hasMolds) continue;
     var moldKey = String(r.auxObjNo || r.assetNo || '').trim().toUpperCase();
     var mInfo = molds[moldKey] || null;
     var isMonthly = String(host.level || r.level || '').trim() === '月保';
@@ -177,15 +239,23 @@ function rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, moldInfoMap) {
   return list;
 }
 
-function rbmWebLoadMoldInfoMap_(cfg) {
-  if (!cfg || !cfg.ACTIVE_MACHINE_SS_ID) return {};
+function rbmWebLoadActiveMasterBundle_(cfg) {
+  var bundle = { machineMasterMap: {}, moldInfoMap: {} };
+  if (!cfg || !cfg.ACTIVE_MACHINE_SS_ID) return bundle;
   try {
-    var moldWs = SpreadsheetApp.openById(cfg.ACTIVE_MACHINE_SS_ID).getSheetByName('Mold');
-    if (moldWs) return rbmWebParseMoldInfoMap_(moldWs.getDataRange().getDisplayValues());
-  } catch (moldErr) {
-    console.warn('RBM_WEB 读取 11 表 Mold 页签失败:', moldErr);
+    var activeSs = SpreadsheetApp.openById(cfg.ACTIVE_MACHINE_SS_ID);
+    var wcWs = activeSs.getSheetByName('Workcenter');
+    if (wcWs) bundle.machineMasterMap = rbmWebParseMachineMasterTypeMap_(wcWs.getDataRange().getDisplayValues());
+    var moldWs = activeSs.getSheetByName('Mold');
+    if (moldWs) bundle.moldInfoMap = rbmWebParseMoldInfoMap_(moldWs.getDataRange().getDisplayValues());
+  } catch (err) {
+    console.warn('RBM_WEB 读取 11 表 Workcenter/Mold 失败:', err);
   }
-  return {};
+  return bundle;
+}
+
+function rbmWebLoadMoldInfoMap_(cfg) {
+  return rbmWebLoadActiveMasterBundle_(cfg).moldInfoMap;
 }
 
 // ==================== 纯辅助函数 ====================
@@ -1661,8 +1731,8 @@ function rbmWebBuildDashboardModel_(params) {
     if (devices[d].status === '未投产') uncommissionedCount++;
   }
 
-  // 待确认且未人工覆盖的模具行，实时叠加 11 表 Mold 最新类型（避免台账留存旧 Matrix 自动模_季度/年度）
-  ledgerRows = rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, params.moldInfoMap || {});
+  // 待确认且未人工覆盖的主机/配套小机/模具行，实时叠加 11 表 Workcenter 与 Mold 最新类型
+  ledgerRows = rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, params.moldInfoMap || {}, params.machineMasterMap || {});
 
   var completedByConfig = {};
   var groupsMap = {};
@@ -1935,7 +2005,7 @@ function rbmWebBuildDashboardModel_(params) {
 
 // ==================== 核心写入逻辑（纯函数，支持 Node 单测） ====================
 
-function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr, moldInfoMap) {
+function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr, moldInfoMap, machineMasterMap) {
   if (!user || !user.canConfirm) {
     return { ok: false, error: '当前角色（' + ((user && user.role) || '无') + '）无权执行排程确认' };
   }
@@ -1959,8 +2029,10 @@ function rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg,
     if (!adjustDate) return { ok: false, error: '选择「需要调整日期」时，必须填写有效的调整日期（YYYY-MM-DD）' };
   }
 
-  var out = (moldInfoMap && Object.keys(moldInfoMap).length > 0)
-    ? rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, moldInfoMap)
+  var hasLiveMold = moldInfoMap && Object.keys(moldInfoMap).length > 0;
+  var hasLiveMachine = machineMasterMap && Object.keys(machineMasterMap).length > 0;
+  var out = (hasLiveMold || hasLiveMachine)
+    ? rbmWebRefreshPendingMoldRows_(ledgerRows, configsMap, moldInfoMap, machineMasterMap)
     : (ledgerRows || []).map(function (r) { return Object.assign({}, r); });
   var roundIndices = [];
   var hostIdx = -1;
@@ -2927,7 +2999,9 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
     }
 
     var eamDoneMap = {};
-    var moldInfoMap = rbmWebLoadMoldInfoMap_(cfg);
+    var activeMasterBundle = rbmWebLoadActiveMasterBundle_(cfg);
+    var moldInfoMap = activeMasterBundle.moldInfoMap;
+    var machineMasterMap = activeMasterBundle.machineMasterMap;
     var todayYmd = rbmWebTodayYmd_();
     var moldTypeOptions = (typeof getMM_DeviceTypeOptions_ === 'function' && typeof buildMM_MoldTypeOptions_ === 'function')
       ? buildMM_MoldTypeOptions_(getMM_DeviceTypeOptions_())
@@ -2974,6 +3048,7 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
       calendarWarning: calendarWarning,
       eamDoneMap: eamDoneMap,
       moldInfoMap: moldInfoMap,
+      machineMasterMap: machineMasterMap,
       moldTypeOptions: moldTypeOptions,
       todayYmd: todayYmd
     });
@@ -3004,9 +3079,9 @@ function submitRbmScheduleConfirm(edsId, edsName, payloadJson) {
 
     var ledgerSheet = ss.getSheetByName(RBM_WEB_SHEETS.LEDGER);
     var ledgerRows = rbmWebParseLedger_(ledgerSheet.getDataRange().getDisplayValues());
-    var moldInfoMap = rbmWebLoadMoldInfoMap_(cfg);
+    var activeMasterBundle = rbmWebLoadActiveMasterBundle_(cfg);
     var nowStr = rbmWebNowStr_();
-    var res = rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr, moldInfoMap);
+    var res = rbmWebApplyConfirmToLedger_(ledgerRows, configsMap, payload, user, cfg, nowStr, activeMasterBundle.moldInfoMap, activeMasterBundle.machineMasterMap);
     if (!res.ok) return JSON.stringify(res);
 
     var extraMsg = '';
@@ -3309,8 +3384,10 @@ if (typeof module !== 'undefined') {
     rbmWebPlanMasterUpdates_: rbmWebPlanMasterUpdates_,
     rbmWebWriteLedgerAll_: rbmWebWriteLedgerAll_,
     rbmWebParseMoldInfoMap_: rbmWebParseMoldInfoMap_,
+    rbmWebParseMachineMasterTypeMap_: rbmWebParseMachineMasterTypeMap_,
     rbmWebResolveMoldTypesForRound_: rbmWebResolveMoldTypesForRound_,
     rbmWebRefreshPendingMoldRows_: rbmWebRefreshPendingMoldRows_,
+    rbmWebRefreshPendingMasterRows_: rbmWebRefreshPendingMoldRows_,
     rbmWebBuildRowsPatchFromComponents_: rbmWebBuildRowsPatchFromComponents_
   };
 }
