@@ -16983,7 +16983,40 @@ var MM_TASKLIST_SHEET_NAME = "Tasklist_history";
 var MM_USERID_SS_ID = "1F7G3WOY5xM4fEYZ1s5RKulY4kJhqCZ9HefthmiVkraM";
 var MM_USERID_SHEET_NAME = "userID";
 var MM_EDIT_HEADERS = ["机型", "设备类型1", "设备类型2", "自动化类型", "责任人", "备份责任人", "工艺无需检查Y/N", "点检无需检查Y/N"];
+var MM_OPTIONAL_MOLD_HEADER = "当前模具号";
+var MM_MOLD_SHEET_NAME = "Mold";
+var MM_MOLD_HEADERS = ["模具编号", "产品名称", "模具步骤", "状态", "设备类型1", "设备类型2", "自动化类型", "大小轮匹配模式", "责任人", "备注"];
+var MM_MOLD_EDIT_HEADERS = ["产品名称", "模具步骤", "状态", "设备类型1", "设备类型2", "自动化类型", "大小轮匹配模式", "责任人", "备注"];
+var MM_MOLD_SCALE_MODES = ["固定合并", "按主机大小轮切换", "按奇偶轮交替"];
+var MM_MOLD_TYPE_HINTS = [
+  "冷流道", "热流道", "3AX模具保养",
+  "自动模动模年度保养", "自动模定模年度保养",
+  "海天自动模动模年度保养", "海天自动模定模年度保养",
+  "Engel自动模月度保养", "Mid Tier Whitening双周保养"
+];
 var MM_AUDIT_HEADERS = ["时间", "工号", "姓名", "机台号", "字段", "旧值", "新值"];
+
+function withMM_ScriptLock_(fn) {
+  var lock = (typeof LockService !== "undefined" && LockService.getScriptLock) ? LockService.getScriptLock() : null;
+  if (lock) {
+    if (!lock.tryLock(10000)) {
+      return { ok: false, message: "系统繁忙（其他用户正在保存），请稍后重试" };
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (lock && lock.releaseLock) {
+      try { lock.releaseLock(); } catch (e) { /* 忽略释放异常 */ }
+    }
+  }
+}
+
+function appendMM_ReasonToNewVal_(newVal, reason) {
+  var base = newVal === undefined || newVal === null ? "" : String(newVal);
+  var r = String(reason || "").trim();
+  return r ? (base + "（说明：" + r + "）") : base;
+}
 
 // Tasklist_history 行（含表头）→ Process=IM 且 Status 含「生效」的 MachineType 去重列表
 // 列位：A=MachineType(0)、M=Status(12)、O=Process(14)
@@ -16999,6 +17032,30 @@ function filterMachineTypesFromTasklist_(data) {
     seen[mt] = true;
     out.push(mt);
   }
+  return out;
+}
+
+// 模具设备类型选项：把模具相关机型排在前面，附带其他生效 IM 机型与 NA
+function buildMM_MoldTypeOptions_(deviceTypes) {
+  var list = Array.isArray(deviceTypes) ? deviceTypes : [];
+  var moldFirst = [];
+  var rest = [];
+  var seen = {};
+  function isMoldType(t) {
+    return /模|流道|Whitening/i.test(String(t || "")) || MM_MOLD_TYPE_HINTS.indexOf(t) >= 0;
+  }
+  list.forEach(function (t) {
+    var s = String(t || "").trim();
+    if (!s || seen[s]) return;
+    seen[s] = true;
+    if (isMoldType(s)) moldFirst.push(s);
+    else rest.push(s);
+  });
+  MM_MOLD_TYPE_HINTS.forEach(function (h) {
+    if (!seen[h]) { seen[h] = true; moldFirst.push(h); }
+  });
+  var out = moldFirst.concat(rest);
+  if (out.indexOf("NA") < 0) out.push("NA");
   return out;
 }
 
@@ -17034,9 +17091,10 @@ function locateWorkcenterRows_(data) {
   return index;
 }
 
-// 字段级冲突校验：把 changes 应用到 block（每行 = [Workcenter, ...MM_EDIT_HEADERS]）
+// 字段级冲突校验：把 changes 应用到 block（每行 = [Workcenter, ...editHeaders]）
 // 现值 != 提交旧值 → 跳过该字段并记冲突（他人已改）；返回新块、已应用清单、冲突清单
-function applyMachineMasterChanges_(block, changes) {
+function applyMachineMasterChanges_(block, changes, editHeaders) {
+  var fields = Array.isArray(editHeaders) && editHeaders.length > 0 ? editHeaders : MM_EDIT_HEADERS;
   var wcToIdx = {};
   for (var i = 0; i < block.length; i++) {
     var wc = String((block[i] || [])[0] || "").trim();
@@ -17050,7 +17108,7 @@ function applyMachineMasterChanges_(block, changes) {
     var wc = String(ch["机台号"] || "").trim();
     var oldVal = ch["旧值"] === undefined || ch["旧值"] === null ? "" : String(ch["旧值"]);
     var newVal = ch["新值"] === undefined || ch["新值"] === null ? "" : String(ch["新值"]);
-    var pos = MM_EDIT_HEADERS.indexOf(field);
+    var pos = fields.indexOf(field);
     if (pos === -1 || wcToIdx[wc] === undefined) {
       conflicts.push({ 机台号: wc, 字段: field, 旧值: oldVal, 新值: newVal, 现值: "", 原因: "未找到机台" });
       return;
@@ -17068,6 +17126,38 @@ function applyMachineMasterChanges_(block, changes) {
   return { nextBlock: nextBlock, applied: applied, conflicts: conflicts };
 }
 
+function applyMoldMasterChanges_(block, changes) {
+  var idToIdx = {};
+  for (var i = 0; i < block.length; i++) {
+    var id = String((block[i] || [])[0] || "").trim().toUpperCase();
+    if (id && idToIdx[id] === undefined) idToIdx[id] = i; // 重复模号取首行
+  }
+  var nextBlock = block.map(function (r) { return r.slice(); });
+  var applied = [];
+  var conflicts = [];
+  (changes || []).forEach(function (ch) {
+    var field = String(ch["字段"] || "");
+    var moldNo = String(ch["模具编号"] || ch["机台号"] || "").trim().toUpperCase();
+    var oldVal = ch["旧值"] === undefined || ch["旧值"] === null ? "" : String(ch["旧值"]);
+    var newVal = ch["新值"] === undefined || ch["新值"] === null ? "" : String(ch["新值"]);
+    var pos = MM_MOLD_EDIT_HEADERS.indexOf(field);
+    if (pos === -1 || idToIdx[moldNo] === undefined) {
+      conflicts.push({ 机台号: moldNo, 模具编号: moldNo, 字段: field, 旧值: oldVal, 新值: newVal, 现值: "", 原因: "未找到模具" });
+      return;
+    }
+    var idx = idToIdx[moldNo];
+    var col = pos + 1;
+    var current = nextBlock[idx][col] === undefined || nextBlock[idx][col] === null ? "" : String(nextBlock[idx][col]);
+    if (current !== oldVal) {
+      conflicts.push({ 机台号: moldNo, 模具编号: moldNo, 字段: field, 旧值: oldVal, 新值: newVal, 现值: current, 原因: "已被他人修改" });
+      return;
+    }
+    nextBlock[idx][col] = newVal;
+    applied.push({ 机台号: moldNo, 模具编号: moldNo, 字段: field, 旧值: oldVal, 新值: newVal, rowIdx: idx });
+  });
+  return { nextBlock: nextBlock, applied: applied, conflicts: conflicts };
+}
+
 function getMM_TypeOptionSheet_(ss) {
   var ws = ss.getSheetByName(MM_TYPE_OPTION_SHEET_NAME);
   if (!ws) {
@@ -17075,6 +17165,45 @@ function getMM_TypeOptionSheet_(ss) {
     ws.getRange(1, 1).setValue("机型");
   }
   return ws;
+}
+
+function getMM_MoldSheet_(ss, createIfMissing) {
+  var ws = ss.getSheetByName(MM_MOLD_SHEET_NAME);
+  if (!ws && createIfMissing) {
+    ws = ss.insertSheet(MM_MOLD_SHEET_NAME);
+    ws.getRange(1, 1, 1, MM_MOLD_HEADERS.length).setValues([MM_MOLD_HEADERS]);
+  }
+  return ws;
+}
+
+function readMM_MoldRows_(ss) {
+  try {
+    var ws = getMM_MoldSheet_(ss, false);
+    if (!ws) return [];
+    var lastRow = ws.getLastRow();
+    var lastCol = ws.getLastColumn();
+    if (lastRow < 2 || lastCol < 1) return [];
+    var data = ws.getRange(1, 1, lastRow, lastCol).getValues();
+    var head = (data[0] || []).map(function (h) { return String(h || "").trim(); });
+    var rows = [];
+    for (var i = 1; i < data.length; i++) {
+      var obj = {};
+      for (var j = 0; j < head.length; j++) {
+        if (!head[j]) continue;
+        var v = data[i][j];
+        obj[head[j]] = v === undefined || v === null ? "" : String(v);
+      }
+      var moldNo = String(obj["模具编号"] || "").trim().toUpperCase();
+      if (!moldNo) continue;
+      obj["模具编号"] = moldNo;
+      obj["__rowIndex"] = i + 1;
+      rows.push(obj);
+    }
+    return rows;
+  } catch (e) {
+    console.warn("Mold 页签读取失败：" + e.toString());
+    return [];
+  }
 }
 
 function getMM_AuditSheet_(ss) {
@@ -17158,6 +17287,9 @@ function get_MachineMasterData() {
       return { headers: head, rows: [], error: "Workcenter 表头缺少字段: " + missing.join("、") };
     }
 
+    var hasMoldCol = cols[MM_OPTIONAL_MOLD_HEADER] !== undefined;
+    var activeEditHeaders = hasMoldCol ? MM_EDIT_HEADERS.concat([MM_OPTIONAL_MOLD_HEADER]) : MM_EDIT_HEADERS.slice();
+
     var rows = [];
     var dupWorkcenters = [];
     var seenWc = {};
@@ -17176,12 +17308,23 @@ function get_MachineMasterData() {
       rows.push(obj);
     }
 
+    var deviceTypes = getMM_DeviceTypeOptions_();
+    var moldRows = readMM_MoldRows_(ss);
+    var hasMoldSheet = Boolean(getMM_MoldSheet_(ss, false));
+
     return {
       headers: head,
       rows: rows,
-      editHeaders: MM_EDIT_HEADERS,
+      editHeaders: activeEditHeaders,
+      hasMoldCol: hasMoldCol,
+      hasMoldSheet: hasMoldSheet,
+      moldHeaders: MM_MOLD_HEADERS,
+      moldEditHeaders: MM_MOLD_EDIT_HEADERS,
+      moldScaleModes: MM_MOLD_SCALE_MODES,
+      moldRows: moldRows,
+      moldTypeOptions: buildMM_MoldTypeOptions_(deviceTypes),
       typeOptions: getMM_TypeOptions_(data, cols),
-      deviceTypeOptions: getMM_DeviceTypeOptions_(),
+      deviceTypeOptions: deviceTypes,
       ownerOptions: getMM_OwnerOptions_(),
       dupWorkcenters: dupWorkcenters,
       // 变更日志随页面数据一起带回：弹窗点开即可渲染，不必再等一次请求；
@@ -17217,90 +17360,263 @@ function appendMM_AuditLog_(ss, userCode, userName, applied) {
   }
   var now = Utilities.formatDate(new Date(), "Asia/Shanghai", "yyyy-MM-dd HH:mm:ss");
   var rows = applied.map(function (a) {
-    return [now, userCode || "", userName || "", a["机台号"] || "", a["字段"] || "", a["旧值"] || "", a["新值"] || ""];
+    return [now, userCode || "", userName || "", a["机台号"] || a["模具编号"] || "", a["字段"] || "", a["旧值"] || "", a["新值"] || ""];
   });
   ws.getRange(lastRow + 1, 1, rows.length, MM_AUDIT_HEADERS.length).setValues(rows);
 }
 
-function save_MachineMasterData(changes, userCode, userName) {
-  try {
-    if (!changes || changes.length === 0) return { ok: true, applied: [], conflicts: [] };
-
-    var ss = SpreadsheetApp.openById(MM_WC_SS_ID);
-    var ws = ss.getSheetByName(MM_WC_SHEET_NAME);
-    if (!ws) return { ok: false, message: "Workcenter sheet 未找到" };
-
-    var lastRow = ws.getLastRow();
-    var lastCol = ws.getLastColumn();
-    if (lastRow < 2) return { ok: false, message: "Workcenter 无数据行" };
-    var data = ws.getRange(1, 1, lastRow, lastCol).getValues();
-    var cols = workcenterHeaderIndex_(data[0] || []);
-    var required = ["Workcenter"].concat(MM_EDIT_HEADERS);
-    var missing = required.filter(function (n) { return cols[n] === undefined; });
-    if (missing.length > 0) {
-      return { ok: false, message: "Workcenter 表头缺少字段: " + missing.join("、") };
-    }
-
-    // 可编辑列必须是连续区间，否则中止（防止误写到 A–L）
-    var editStart0 = cols[MM_EDIT_HEADERS[0]];
-    for (var k = 0; k < MM_EDIT_HEADERS.length; k++) {
-      if (cols[MM_EDIT_HEADERS[k]] !== editStart0 + k) {
-        return { ok: false, message: "Workcenter 可编辑列不在连续区间，已中止写入" };
-      }
-    }
-
-    // 组装当前块：每行 = [Workcenter, ...8 个可编辑列]
-    var block = [];
-    for (var i = 1; i < data.length; i++) {
-      var row = [String(data[i][cols["Workcenter"]] || "").trim()];
-      for (var m = 0; m < MM_EDIT_HEADERS.length; m++) {
-        var cv = data[i][cols[MM_EDIT_HEADERS[m]]];
-        row.push(cv === undefined || cv === null ? "" : String(cv));
-      }
-      block.push(row);
-    }
-
-    var res = applyMachineMasterChanges_(block, changes);
-    if (res.applied.length === 0) {
-      return { ok: true, applied: [], conflicts: res.conflicts };
-    }
-
-    // 只对有应用改动的行写 M–T 8 列（绝不触碰 A–L）
-    // 连续行下标合并成区段，每段一次 setValues（批量改 300 行只需 1 次调用）
-    var changedRowIdx = {};
-    res.applied.forEach(function (a) { changedRowIdx[a.rowIdx] = true; });
-    var idxList = Object.keys(changedRowIdx).map(function (s) { return parseInt(s, 10); })
-      .sort(function (a, b) { return a - b; });
-    var runs = [];
-    for (var r = 0; r < idxList.length; r++) {
-      var runStart = idxList[r];
-      var runEnd = idxList[r];
-      while (r + 1 < idxList.length && idxList[r + 1] === runEnd + 1) { r++; runEnd = idxList[r]; }
-      runs.push([runStart, runEnd]);
-    }
-
-    var writtenRowIdx = {};
+function save_MachineMasterData(changes, userCode, userName, changeReason) {
+  if (!changes || changes.length === 0) return { ok: true, applied: [], conflicts: [] };
+  return withMM_ScriptLock_(function () {
     try {
-      runs.forEach(function (run) {
-        var values = [];
-        for (var i = run[0]; i <= run[1]; i++) values.push(res.nextBlock[i].slice(1)); // 去掉 Workcenter 列
-        ws.getRange(run[0] + 2, editStart0 + 1, values.length, MM_EDIT_HEADERS.length).setValues(values);
-        for (var j = run[0]; j <= run[1]; j++) writtenRowIdx[j] = true;
-      });
-    } catch (e) {
-      // 部分写入中断：已落库的行照样记日志，否则这些改动永远不会出现在审计里
-      // （重试时它们的现值已不等于旧值，会被当作"已被他人修改"跳过）
-      appendMM_AuditLog_(ss, userCode, userName, res.applied.filter(function (a) {
-        return writtenRowIdx[a.rowIdx];
-      }));
-      return { ok: false, message: "写入中断，已写入部分已记日志：" + e.toString(), applied: [], conflicts: [] };
-    }
+      var ss = SpreadsheetApp.openById(MM_WC_SS_ID);
+      var ws = ss.getSheetByName(MM_WC_SHEET_NAME);
+      if (!ws) return { ok: false, message: "Workcenter sheet 未找到" };
 
-    appendMM_AuditLog_(ss, userCode, userName, res.applied);
-    return { ok: true, applied: res.applied, conflicts: res.conflicts };
-  } catch (e) {
-    return { ok: false, message: e.toString() };
-  }
+      var lastRow = ws.getLastRow();
+      var lastCol = ws.getLastColumn();
+      if (lastRow < 2) return { ok: false, message: "Workcenter 无数据行" };
+      var data = ws.getRange(1, 1, lastRow, lastCol).getValues();
+      var cols = workcenterHeaderIndex_(data[0] || []);
+      var required = ["Workcenter"].concat(MM_EDIT_HEADERS);
+      var missing = required.filter(function (n) { return cols[n] === undefined; });
+      if (missing.length > 0) {
+        return { ok: false, message: "Workcenter 表头缺少字段: " + missing.join("、") };
+      }
+
+      // 可编辑列必须是连续区间，否则中止（防止误写到 A–L）
+      var editStart0 = cols[MM_EDIT_HEADERS[0]];
+      for (var k = 0; k < MM_EDIT_HEADERS.length; k++) {
+        if (cols[MM_EDIT_HEADERS[k]] !== editStart0 + k) {
+          return { ok: false, message: "Workcenter 可编辑列不在连续区间，已中止写入" };
+        }
+      }
+
+      // 向后兼容 20 列与 21 列：若存在紧随 T 列之后的 U 列「当前模具号」，纳入本次可编辑区间
+      var hasMoldCol = cols[MM_OPTIONAL_MOLD_HEADER] !== undefined;
+      if (hasMoldCol && cols[MM_OPTIONAL_MOLD_HEADER] !== editStart0 + MM_EDIT_HEADERS.length) {
+        return { ok: false, message: "Workcenter「当前模具号」列未紧随可编辑区间之后，已中止写入" };
+      }
+      var activeEditHeaders = hasMoldCol ? MM_EDIT_HEADERS.concat([MM_OPTIONAL_MOLD_HEADER]) : MM_EDIT_HEADERS.slice();
+
+      // 模具号统一去首尾空格并转大写
+      var normalizedChanges = changes.map(function (ch) {
+        var copy = Object.assign({}, ch);
+        if (String(copy["字段"] || "") === MM_OPTIONAL_MOLD_HEADER && copy["新值"] !== undefined && copy["新值"] !== null) {
+          copy["新值"] = String(copy["新值"]).trim().toUpperCase();
+        }
+        return copy;
+      });
+
+      // 组装当前块：每行 = [Workcenter, ...activeEditHeaders]
+      var block = [];
+      for (var i = 1; i < data.length; i++) {
+        var row = [String(data[i][cols["Workcenter"]] || "").trim()];
+        for (var m = 0; m < activeEditHeaders.length; m++) {
+          var cv = data[i][cols[activeEditHeaders[m]]];
+          row.push(cv === undefined || cv === null ? "" : String(cv));
+        }
+        block.push(row);
+      }
+
+      var res = applyMachineMasterChanges_(block, normalizedChanges, activeEditHeaders);
+      if (res.applied.length === 0) {
+        return { ok: true, applied: [], conflicts: res.conflicts };
+      }
+
+      // 只对有应用改动的行写 M–T（或 M–U）列（绝不触碰 A–L）
+      var changedRowIdx = {};
+      res.applied.forEach(function (a) { changedRowIdx[a.rowIdx] = true; });
+      var idxList = Object.keys(changedRowIdx).map(function (s) { return parseInt(s, 10); })
+        .sort(function (a, b) { return a - b; });
+      var runs = [];
+      for (var r = 0; r < idxList.length; r++) {
+        var runStart = idxList[r];
+        var runEnd = idxList[r];
+        while (r + 1 < idxList.length && idxList[r + 1] === runEnd + 1) { r++; runEnd = idxList[r]; }
+        runs.push([runStart, runEnd]);
+      }
+
+      function formatAuditEntries_(items) {
+        return items.map(function (a) {
+          var isMoldBind = String(a["字段"] || "") === MM_OPTIONAL_MOLD_HEADER;
+          if (!isMoldBind || !String(changeReason || "").trim()) return a;
+          return Object.assign({}, a, { 新值: appendMM_ReasonToNewVal_(a["新值"], changeReason) });
+        });
+      }
+
+      var writtenRowIdx = {};
+      try {
+        runs.forEach(function (run) {
+          var values = [];
+          for (var i = run[0]; i <= run[1]; i++) values.push(res.nextBlock[i].slice(1));
+          ws.getRange(run[0] + 2, editStart0 + 1, values.length, activeEditHeaders.length).setValues(values);
+          for (var j = run[0]; j <= run[1]; j++) writtenRowIdx[j] = true;
+        });
+      } catch (e) {
+        appendMM_AuditLog_(ss, userCode, userName, formatAuditEntries_(res.applied.filter(function (a) {
+          return writtenRowIdx[a.rowIdx];
+        })));
+        return { ok: false, message: "写入中断，已写入部分已记日志：" + e.toString(), applied: [], conflicts: [] };
+      }
+
+      appendMM_AuditLog_(ss, userCode, userName, formatAuditEntries_(res.applied));
+      return { ok: true, applied: res.applied, conflicts: res.conflicts };
+    } catch (e) {
+      return { ok: false, message: e.toString() };
+    }
+  });
+}
+
+function save_MoldMasterData(changes, userCode, userName, changeReason) {
+  if (!changes || changes.length === 0) return { ok: true, applied: [], conflicts: [] };
+  return withMM_ScriptLock_(function () {
+    try {
+      var ss = SpreadsheetApp.openById(MM_WC_SS_ID);
+      var ws = getMM_MoldSheet_(ss, false);
+      if (!ws) return { ok: false, message: "Mold 页签尚未创建，请先建档或新增模具" };
+
+      var lastRow = ws.getLastRow();
+      var lastCol = ws.getLastColumn();
+      if (lastRow < 2) return { ok: false, message: "Mold 无数据行" };
+      var data = ws.getRange(1, 1, lastRow, lastCol).getValues();
+      var head = (data[0] || []).map(function (h) { return String(h || "").trim(); });
+      var cols = {};
+      head.forEach(function (h, i) { if (h) cols[h] = i; });
+      var missing = MM_MOLD_HEADERS.filter(function (n) { return cols[n] === undefined; });
+      if (missing.length > 0) {
+        return { ok: false, message: "Mold 表头缺少字段: " + missing.join("、") };
+      }
+
+      var editStart0 = cols[MM_MOLD_EDIT_HEADERS[0]];
+      for (var k = 0; k < MM_MOLD_EDIT_HEADERS.length; k++) {
+        if (cols[MM_MOLD_EDIT_HEADERS[k]] !== editStart0 + k) {
+          return { ok: false, message: "Mold 可编辑列不在连续区间，已中止写入" };
+        }
+      }
+
+      var block = [];
+      for (var i = 1; i < data.length; i++) {
+        var row = [String(data[i][cols["模具编号"]] || "").trim().toUpperCase()];
+        for (var m = 0; m < MM_MOLD_EDIT_HEADERS.length; m++) {
+          var cv = data[i][cols[MM_MOLD_EDIT_HEADERS[m]]];
+          row.push(cv === undefined || cv === null ? "" : String(cv));
+        }
+        block.push(row);
+      }
+
+      var res = applyMoldMasterChanges_(block, changes);
+      if (res.applied.length === 0) {
+        return { ok: true, applied: [], conflicts: res.conflicts };
+      }
+
+      var changedRowIdx = {};
+      res.applied.forEach(function (a) { changedRowIdx[a.rowIdx] = true; });
+      var idxList = Object.keys(changedRowIdx).map(function (s) { return parseInt(s, 10); })
+        .sort(function (a, b) { return a - b; });
+      var runs = [];
+      for (var r = 0; r < idxList.length; r++) {
+        var runStart = idxList[r];
+        var runEnd = idxList[r];
+        while (r + 1 < idxList.length && idxList[r + 1] === runEnd + 1) { r++; runEnd = idxList[r]; }
+        runs.push([runStart, runEnd]);
+      }
+
+      function formatMoldAuditEntries_(items) {
+        return items.map(function (a) {
+          var isDisable = String(a["字段"] || "") === "状态" && String(a["新值"] || "").trim() === "停用";
+          if (!isDisable || !String(changeReason || "").trim()) return a;
+          return Object.assign({}, a, { 新值: appendMM_ReasonToNewVal_(a["新值"], changeReason) });
+        });
+      }
+
+      var writtenRowIdx = {};
+      try {
+        runs.forEach(function (run) {
+          var values = [];
+          for (var i = run[0]; i <= run[1]; i++) values.push(res.nextBlock[i].slice(1));
+          ws.getRange(run[0] + 2, editStart0 + 1, values.length, MM_MOLD_EDIT_HEADERS.length).setValues(values);
+          for (var j = run[0]; j <= run[1]; j++) writtenRowIdx[j] = true;
+        });
+      } catch (e) {
+        appendMM_AuditLog_(ss, userCode, userName, formatMoldAuditEntries_(res.applied.filter(function (a) {
+          return writtenRowIdx[a.rowIdx];
+        })));
+        return { ok: false, message: "模具写入中断，已写入部分已记日志：" + e.toString(), applied: [], conflicts: [] };
+      }
+
+      appendMM_AuditLog_(ss, userCode, userName, formatMoldAuditEntries_(res.applied));
+      return { ok: true, applied: res.applied, conflicts: res.conflicts };
+    } catch (e) {
+      return { ok: false, message: e.toString() };
+    }
+  });
+}
+
+function add_MoldMasterRow(rowObj, userCode, userName, changeReason) {
+  return withMM_ScriptLock_(function () {
+    try {
+      var input = rowObj || {};
+      var moldNo = String(input["模具编号"] || "").trim().toUpperCase();
+      if (!moldNo) return { ok: false, message: "模具编号不能为空" };
+
+      var ss = SpreadsheetApp.openById(MM_WC_SS_ID);
+      var ws = getMM_MoldSheet_(ss, true);
+      var lastRow = ws.getLastRow();
+      var lastCol = Math.max(ws.getLastColumn(), MM_MOLD_HEADERS.length);
+      var head = lastRow >= 1 ? ws.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || "").trim(); }) : MM_MOLD_HEADERS;
+      var noIdx = head.indexOf("模具编号");
+      if (noIdx === -1) return { ok: false, message: "Mold 表头缺少「模具编号」列" };
+
+      if (lastRow >= 2) {
+        var existingNos = ws.getRange(2, noIdx + 1, lastRow - 1, 1).getValues();
+        for (var i = 0; i < existingNos.length; i++) {
+          if (String(existingNos[i][0] || "").trim().toUpperCase() === moldNo) {
+            return { ok: false, message: "模具编号已存在：" + moldNo };
+          }
+        }
+      }
+
+      var statusVal = String(input["状态"] || "").trim() || "在用";
+      var t1 = String(input["设备类型1"] || "").trim() || "NA";
+      var t2 = String(input["设备类型2"] || "").trim() || "NA";
+      var auto = String(input["自动化类型"] || "").trim() || "NA";
+      var mode = String(input["大小轮匹配模式"] || "").trim() || "固定合并";
+      if (MM_MOLD_SCALE_MODES.indexOf(mode) === -1) mode = "固定合并";
+
+      var newRowObj = {
+        "模具编号": moldNo,
+        "产品名称": String(input["产品名称"] || "").trim(),
+        "模具步骤": String(input["模具步骤"] || "").trim(),
+        "状态": statusVal,
+        "设备类型1": t1,
+        "设备类型2": t2,
+        "自动化类型": auto,
+        "大小轮匹配模式": mode,
+        "责任人": String(input["责任人"] || "").trim(),
+        "备注": String(input["备注"] || "").trim()
+      };
+      var rowArr = MM_MOLD_HEADERS.map(function (h) { return newRowObj[h]; });
+
+      var targetRow = lastRow + 1;
+      if (typeof ws.getMaxRows === "function" && typeof ws.insertRowsAfter === "function" && ws.getMaxRows() < targetRow) {
+        ws.insertRowsAfter(ws.getMaxRows(), targetRow - ws.getMaxRows());
+      }
+      ws.getRange(targetRow, 1, 1, MM_MOLD_HEADERS.length).setValues([rowArr]);
+
+      var summaryNew = "状态=" + statusVal + "|类型=" + [t1, t2, auto].join("/") + "|模式=" + mode;
+      appendMM_AuditLog_(ss, userCode, userName, [{
+        机台号: moldNo,
+        字段: "新增模具",
+        旧值: "",
+        新值: appendMM_ReasonToNewVal_(summaryNew, changeReason)
+      }]);
+      newRowObj["__rowIndex"] = targetRow;
+      return { ok: true, row: newRowObj };
+    } catch (e) {
+      return { ok: false, message: e.toString() };
+    }
+  });
 }
 
 // 读变更日志（最新在前）——变更日志弹窗与页面加载共用

@@ -56,8 +56,29 @@
   // A 列 Workcenter 在 0-based 12 之前为只读列
   const EDIT_START = 12;
   const EDIT_FIELDS = ['机型', '设备类型1', '设备类型2', '自动化类型', '责任人', '备份责任人', '工艺无需检查Y/N', '点检无需检查Y/N'];
+  const MOLD_BIND_FIELD = '当前模具号';
   const CHECK_FIELDS = ['工艺无需检查Y/N', '点检无需检查Y/N'];
   const OWNER_FIELDS = ['责任人', '备份责任人'];
+  const MOLD_EDIT_FIELDS = ['产品名称', '模具步骤', '状态', '设备类型1', '设备类型2', '自动化类型', '大小轮匹配模式', '责任人', '备注'];
+  const MOLD_ALL_HEADERS = ['模具编号', '产品名称', '模具步骤', '状态', '设备类型1', '设备类型2', '自动化类型', '大小轮匹配模式', '责任人', '备注', '当前绑定机台'];
+  const MOLD_COL_WIDTHS = {
+    '模具编号': '9%', '产品名称': '14%', '模具步骤': '7%', '状态': '6.5%',
+    '设备类型1': '11%', '设备类型2': '11%', '自动化类型': '9%', '大小轮匹配模式': '10.5%',
+    '责任人': '7%', '备注': '8%', '当前绑定机台': '7%'
+  };
+  const MOLD_TITLES = {
+    '模具编号': '模具编号<br>Mold No.',
+    '产品名称': '产品名称<br>Product',
+    '模具步骤': '步骤<br>Steps',
+    '状态': '状态<br>Status',
+    '设备类型1': '设备类型1<br>Type 1',
+    '设备类型2': '设备类型2<br>Type 2',
+    '自动化类型': '自动化类型<br>Auto Type',
+    '大小轮匹配模式': '大小轮匹配<br>Scale Mode',
+    '责任人': '责任人<br>Owner',
+    '备注': '备注<br>Note',
+    '当前绑定机台': '绑定机台<br>Bound Machine'
+  };
   // 不适用：设备类型1/2、自动化类型三列共用的固定选项，与保养模块里 "v !== 'NA'" 的既有约定一致
   const MM_NA_VALUE = 'NA';
   const ALL_HEADERS = ['Workcenter', 'Machine Type', '机器性能', 'New Formed Cell', 'HIM/Auto', 'VIM-1', 'VIM-2', 'VIM-3', 'VIM-4', 'Final Machine Type', '是否主设备', '设备编号', '机型', '设备类型1', '设备类型2', '自动化类型', '责任人', '备份责任人', '工艺无需检查Y/N', '点检无需检查Y/N'];
@@ -67,7 +88,8 @@
     'HIM/Auto': '4%', 'VIM-1': '3.5%', 'VIM-2': '3.5%', 'VIM-3': '3.5%', 'VIM-4': '3.5%',
     'Final Machine Type': '5%', '是否主设备': '4%', '设备编号': '6%',
     '机型': '5.5%', '设备类型1': '5.5%', '设备类型2': '5.5%', '自动化类型': '5.5%',
-    '责任人': '6%', '备份责任人': '6%', '工艺无需检查Y/N': '4.5%', '点检无需检查Y/N': '4.5%'
+    '责任人': '6%', '备份责任人': '6%', '工艺无需检查Y/N': '4.5%', '点检无需检查Y/N': '4.5%',
+    '当前模具号': '7%'
   };
   const TITLES = {
     'Workcenter': '机台号<br>Workcenter',
@@ -85,7 +107,8 @@
     '责任人': '责任人<br>Owner',
     '备份责任人': '备份责任人<br>Backup Owner',
     '工艺无需检查Y/N': '工艺免检<br>Craft No-Check',
-    '点检无需检查Y/N': '点检免检<br>Point No-Check'
+    '点检无需检查Y/N': '点检免检<br>Point No-Check',
+    '当前模具号': '当前模具号<br>Current Mold'
   };
 
   // 默认隐藏的只读分组列（仅影响显示；单元格仍在 DOM 中，控件渲染与改动收集都不受影响）
@@ -94,11 +117,73 @@
   try { showGroupCols = sessionStorage.getItem('mmShowGroupCols') === '1'; } catch (e) { showGroupCols = false; }
 
   let masterRows = [];
+  let hasMoldCol = false;
+  let hasMoldSheet = false;
+  let moldRows = [];
+  let moldByNo = {};
+  let boundMachinesByMold = {};
+  let moldScaleModes = ['固定合并', '按主机大小轮切换', '按奇偶轮交替'];
+  let moldTypeOptions = ['NA'];
   let options = { '机型': [], '设备类型1': [], '设备类型2': [], '自动化类型': [], '责任人': [], '备份责任人': [] };
   let origMap = {};   // 机台号 → { 字段: 加载时原值 }（只取首次出现的行，与后端写首行一致）
+  let moldOrigMap = {};
   let firstRowIndexByWc = {}; // 机台号 → 首次出现的 __rowIndex
+  let firstRowIndexByMold = {};
   let table = null;
+  let tableMold = null;
   let dirtyCount = 0;
+  let moldDirtyCount = 0;
+
+  function activeEditFields_() {
+    return hasMoldCol ? EDIT_FIELDS.concat([MOLD_BIND_FIELD]) : EDIT_FIELDS.slice();
+  }
+
+  function activeHeaders_() {
+    return hasMoldCol ? ALL_HEADERS.concat([MOLD_BIND_FIELD]) : ALL_HEADERS.slice();
+  }
+
+  function getMoldWarnReason_(moldNo) {
+    const key = String(moldNo || '').trim().toUpperCase();
+    if (!key) return '';
+    if (!hasMoldSheet) return 'Mold 页签尚未创建，暂无法校验模具';
+    const m = moldByNo[key];
+    if (!m) return '绑定模具 ' + key + ' 未在 Mold 页签建档';
+    if (String(m['状态'] || '').trim() === '停用') return '绑定模具 ' + key + ' 已停用';
+    const t1 = String(m['设备类型1'] || '').trim().toUpperCase();
+    const t2 = String(m['设备类型2'] || '').trim().toUpperCase();
+    const au = String(m['自动化类型'] || '').trim().toUpperCase();
+    const isNa = v => !v || v === 'NA' || v === 'NULL';
+    if (isNa(t1) && isNa(t2) && isNa(au)) return '绑定模具 ' + key + ' 设备类型全为 NA/未配置';
+    return '';
+  }
+
+  function rebuildMoldIndex_() {
+    moldByNo = {};
+    firstRowIndexByMold = {};
+    moldOrigMap = {};
+    moldRows.forEach(row => {
+      const no = String(row['模具编号'] || '').trim().toUpperCase();
+      if (!no || firstRowIndexByMold[no] !== undefined) return;
+      firstRowIndexByMold[no] = row['__rowIndex'];
+      moldByNo[no] = row;
+      const o = {};
+      MOLD_EDIT_FIELDS.forEach(f => { o[f] = String(row[f] || ''); });
+      moldOrigMap[no] = o;
+    });
+    boundMachinesByMold = {};
+    masterRows.forEach(row => {
+      const wc = String(row['Workcenter'] || '').trim();
+      const mn = String(row[MOLD_BIND_FIELD] || '').trim().toUpperCase();
+      if (!wc || !mn) return;
+      if (!boundMachinesByMold[mn]) boundMachinesByMold[mn] = [];
+      if (boundMachinesByMold[mn].indexOf(wc) < 0) boundMachinesByMold[mn].push(wc);
+    });
+    moldRows.forEach(row => {
+      const no = String(row['模具编号'] || '').trim().toUpperCase();
+      row['当前绑定机台'] = (boundMachinesByMold[no] || []).join('/');
+    });
+    $('#moldTabCount').text(moldRows.length);
+  }
 
   // 设备类型1/2、自动化类型三列共用一个选项源：Tasklist_history 的真实机型（原序）+ 末尾固定追加 NA。
   // sourceEmpty 看的是「原始来源」而不是拼好的列表——NA 是常量，拿结果判空会让空枚举提醒永久失效。
@@ -115,6 +200,11 @@
       google.script.run.withSuccessHandler(r => {
         if (!r || !r.rows || r.error) { reject(new Error((r && r.error) || '加载失败')); return; }
         masterRows = r.rows;
+        hasMoldCol = Boolean(r.hasMoldCol);
+        hasMoldSheet = Boolean(r.hasMoldSheet);
+        moldRows = r.moldRows || [];
+        moldScaleModes = r.moldScaleModes || ['固定合并', '按主机大小轮切换', '按奇偶轮交替'];
+        moldTypeOptions = r.moldTypeOptions || ['NA'];
         auditRowsCache = r.auditRows || []; // 变更日志随页面数据一起取回，弹窗点开即可渲染
         auditRowsCacheKey = JSON.stringify(auditRowsCache);
         const deviceTypes = mmDeviceTypeOptions_(r);
@@ -123,6 +213,7 @@
         options['责任人'] = options['备份责任人'] = r.ownerOptions || [];
         origMap = {};
         firstRowIndexByWc = {};
+        const editFields = activeEditFields_();
         masterRows.forEach(row => {
           const wc = String(row['Workcenter'] || '').trim();
           if (!wc) return;
@@ -131,9 +222,20 @@
           if (firstRowIndexByWc[wc] !== undefined) return;
           firstRowIndexByWc[wc] = row['__rowIndex'];
           const o = {};
-          EDIT_FIELDS.forEach(f => { o[f] = String(row[f] || ''); });
+          editFields.forEach(f => { o[f] = String(row[f] || ''); });
           origMap[wc] = o;
         });
+        rebuildMoldIndex_();
+        if (!hasMoldCol) {
+          $('#moldColWarn').removeClass('d-none').html('提示：11 表 Workcenter 尚未新增 U 列「当前模具号」，当前以 20 列模式兼容运行。<br>Note: Column U (Current Mold) is not present yet; running in 20-column compatibility mode.');
+        } else {
+          $('#moldColWarn').addClass('d-none');
+        }
+        if (!hasMoldSheet) {
+          $('#moldSheetTip').removeClass('d-none').html('11 表尚未创建「Mold」页签。可直接点「新增模具」自动建表并录入，或先执行初始化导入脚本。<br>The Mold tab has not been created yet.');
+        } else {
+          $('#moldSheetTip').addClass('d-none');
+        }
         // 重复机台号 / 空枚举提醒
         const dups = r.dupWorkcenters || [];
         if (dups.length > 0) {
@@ -164,29 +266,25 @@
 
   function renderTable() {
     destroySelect2();
-    if (table) { table.destroy(); }
-    const columns = ALL_HEADERS.map(h => ({ title: TITLES[h] || h, data: h, defaultContent: '', width: COL_WIDTHS[h] }));
+    if (table) { table.destroy(); $('#tableMaster').empty(); }
+    const headers = activeHeaders_();
+    const editFields = activeEditFields_();
+    const moldChoices = Object.keys(moldByNo).sort();
+    const columns = headers.map(h => ({ title: TITLES[h] || h, data: h, defaultContent: '', width: COL_WIDTHS[h] }));
     table = $('#tableMaster').DataTable({
       data: masterRows,
       columns: columns,
       order: [[0, 'asc']],
       pageLength: 25,
-      // 不用 scrollX：它会把表头克隆到另一张 table 再靠 JS 同步列宽，同步不准就表头/内容错位，
-      // 且克隆表头不在 #tableMaster 范围内、页面表头样式失效。靠 table-layout:fixed 分列宽即可一屏放下。
       scrollX: false,
       autoWidth: false,
-      // 延迟渲染：328 行 × 6 个下拉各自带整套 option，首屏一次性建完会有 5 万+ 节点；
-      // 行节点首次渲染后会被复用，未渲染的行不可能被编辑，故不影响改动收集
       deferRender: true,
       createdRow: function (row, data) {
         const wc = String(data['Workcenter'] || '').trim();
         $(row).attr('data-wc', wc);
-        // 只读列灰底
         for (let i = 0; i < EDIT_START; i++) { $('td', row).eq(i).addClass('readonly-cell'); }
-        // 重复机台号的非首行：只读展示（后端只会写首行，这里可编辑会给出假冲突）
         const editable = firstRowIndexByWc[wc] === data['__rowIndex'];
-        // 可编辑列渲染控件
-        EDIT_FIELDS.forEach((f, i) => {
+        editFields.forEach((f, i) => {
           const $cell = $('td', row).eq(EDIT_START + i);
           const val = String(data[f] || '');
           if (!editable) {
@@ -198,20 +296,36 @@
             $cell.html(checkboxHtml_(f, val));
             return;
           }
+          if (f === MOLD_BIND_FIELD) {
+            const normVal = val.trim().toUpperCase();
+            const opts = ['<option value=""></option>'];
+            moldChoices.forEach(no => {
+              const info = moldByNo[no];
+              const lbl = no + (info && info['状态'] === '停用' ? ' (停用)' : '');
+              opts.push(`<option value="${escapeAttr(no)}"${no === normVal ? ' selected' : ''}>${escapeAttr(lbl)}</option>`);
+            });
+            if (normVal && moldChoices.indexOf(normVal) < 0) {
+              opts.push(`<option value="${escapeAttr(normVal)}" selected>${escapeAttr(normVal)} (未建档)</option>`);
+            }
+            $cell.html(`<select class="form-select form-select-sm cell-select" data-field="${MOLD_BIND_FIELD}">${opts.join('')}</select>`);
+            const warnMsg = getMoldWarnReason_(normVal);
+            if (warnMsg) $cell.addClass('cell-mold-warn').attr('title', warnMsg);
+            return;
+          }
           const list = options[f] || [];
           const opts = ['<option value=""></option>'];
           list.forEach(o => opts.push(`<option${o === val ? ' selected' : ''}>${escapeAttr(o)}</option>`));
-          // 当前值不在枚举源里时补一个，避免显示空白后被误存为空
           if (val && list.indexOf(val) < 0) opts.push(`<option selected>${escapeAttr(val)}</option>`);
           $cell.html(`<select class="form-select form-select-sm cell-select" data-field="${f}">${opts.join('')}</select>`);
         });
       },
       drawCallback: function () {
-        // 责任人/备份责任人 Select2 增强；失败时原生下拉仍可用
         try {
           if ($.fn.select2) {
             $('#tableMaster .cell-select').filter(function () { return OWNER_FIELDS.indexOf($(this).data('field')) >= 0; })
-              .select2({ dropdownParent: $('.table-wrapper'), width: '100%' });
+              .select2({ dropdownParent: $('#tab-wc-pane .table-wrapper'), width: '100%' });
+            $('#tableMaster .cell-select').filter(function () { return $(this).data('field') === MOLD_BIND_FIELD; })
+              .select2({ dropdownParent: $('#tab-wc-pane .table-wrapper'), width: '100%', allowClear: true, placeholder: '未绑定' });
           }
         } catch (e) { console.warn('Select2 初始化失败，退回原生下拉', e); }
       }
@@ -219,21 +333,111 @@
     updateDirty();
   }
 
+  function destroyMoldSelect2() {
+    if (!$.fn.select2) return;
+    $('#tableMold .cell-select').each(function () {
+      try { $(this).select2('destroy'); } catch (e) { /* ignore */ }
+    });
+  }
+
+  function renderMoldTable() {
+    destroyMoldSelect2();
+    if (tableMold) { tableMold.destroy(); $('#tableMold').empty(); }
+    const columns = MOLD_ALL_HEADERS.map(h => ({ title: MOLD_TITLES[h] || h, data: h, defaultContent: '', width: MOLD_COL_WIDTHS[h] }));
+    tableMold = $('#tableMold').DataTable({
+      data: moldRows,
+      columns: columns,
+      order: [[0, 'asc']],
+      pageLength: 25,
+      scrollX: false,
+      autoWidth: false,
+      deferRender: true,
+      createdRow: function (row, data) {
+        const no = String(data['模具编号'] || '').trim().toUpperCase();
+        $(row).attr('data-mold', no);
+        $('td', row).eq(0).addClass('readonly-cell fw-semibold');
+        $('td', row).eq(MOLD_ALL_HEADERS.length - 1).addClass('readonly-cell');
+        const editable = firstRowIndexByMold[no] === data['__rowIndex'];
+        MOLD_EDIT_FIELDS.forEach((f, i) => {
+          const $cell = $('td', row).eq(1 + i);
+          const val = String(data[f] || '');
+          if (!editable) {
+            $cell.text(val).addClass('readonly-cell');
+            return;
+          }
+          if (f === '产品名称' || f === '模具步骤' || f === '备注') {
+            $cell.html(`<input type="text" class="form-control form-control-sm cell-input" data-mold-field="${escapeAttr(f)}" value="${escapeAttr(val)}">`);
+            return;
+          }
+          let list = [];
+          if (f === '状态') list = ['在用', '停用'];
+          else if (f === '大小轮匹配模式') list = moldScaleModes;
+          else if (f === '责任人') list = options['责任人'] || [];
+          else list = moldTypeOptions || ['NA'];
+          const opts = (f === '状态' || f === '大小轮匹配模式') ? [] : ['<option value=""></option>'];
+          list.forEach(o => opts.push(`<option value="${escapeAttr(o)}"${o === val ? ' selected' : ''}>${escapeAttr(o)}</option>`));
+          if (val && list.indexOf(val) < 0) opts.push(`<option value="${escapeAttr(val)}" selected>${escapeAttr(val)}</option>`);
+          $cell.html(`<select class="form-select form-select-sm cell-select" data-mold-field="${escapeAttr(f)}">${opts.join('')}</select>`);
+        });
+      },
+      drawCallback: function () {
+        try {
+          if ($.fn.select2) {
+            $('#tableMold .cell-select').filter(function () { return $(this).data('mold-field') === '责任人'; })
+              .select2({ dropdownParent: $('#tab-mold-pane .table-wrapper'), width: '100%', allowClear: true, placeholder: '' });
+          }
+        } catch (e) { console.warn('Mold Select2 初始化失败', e); }
+      }
+    });
+    updateMoldDirty();
+  }
+
   function collectChanges() {
     const changes = [];
     if (!table) return changes;
+    const editFields = activeEditFields_();
     table.rows().every(function () {
       const $row = $(this.node());
       const wc = $row.attr('data-wc') || '';
       const orig = origMap[wc];
       if (!orig) return;
-      EDIT_FIELDS.forEach(f => {
+      editFields.forEach(f => {
         const $el = $row.find(`[data-field="${f}"]`);
         if ($el.length === 0) return;
         const val = CHECK_FIELDS.indexOf(f) >= 0 ? ($el.prop('checked') ? 'Y' : '') : String($el.val() || '');
+        const normVal = f === MOLD_BIND_FIELD ? val.trim().toUpperCase() : val;
+        const oldVal = String(orig[f] || '');
+        const normOld = f === MOLD_BIND_FIELD ? oldVal.trim().toUpperCase() : oldVal;
+        if (normVal !== normOld) {
+          changes.push({ 机台号: wc, 字段: f, 旧值: oldVal, 新值: normVal });
+          $el.closest('td').addClass('cell-dirty');
+        } else {
+          $el.closest('td').removeClass('cell-dirty');
+        }
+        if (f === MOLD_BIND_FIELD) {
+          const wMsg = getMoldWarnReason_(normVal);
+          $el.closest('td').toggleClass('cell-mold-warn', Boolean(wMsg)).attr('title', wMsg || '');
+        }
+      });
+    });
+    return changes;
+  }
+
+  function collectMoldChanges() {
+    const changes = [];
+    if (!tableMold) return changes;
+    tableMold.rows().every(function () {
+      const $row = $(this.node());
+      const moldNo = $row.attr('data-mold') || '';
+      const orig = moldOrigMap[moldNo];
+      if (!orig) return;
+      MOLD_EDIT_FIELDS.forEach(f => {
+        const $el = $row.find(`[data-mold-field="${f}"]`);
+        if ($el.length === 0) return;
+        const val = String($el.val() || '');
         const oldVal = String(orig[f] || '');
         if (val !== oldVal) {
-          changes.push({ 机台号: wc, 字段: f, 旧值: oldVal, 新值: val });
+          changes.push({ 模具编号: moldNo, 机台号: moldNo, 字段: f, 旧值: oldVal, 新值: val });
           $el.closest('td').addClass('cell-dirty');
         } else {
           $el.closest('td').removeClass('cell-dirty');
@@ -249,6 +453,12 @@
     return dirtyCount;
   }
 
+  function updateMoldDirty() {
+    moldDirtyCount = collectMoldChanges().length;
+    $('#moldDirtyCount').text(moldDirtyCount);
+    return moldDirtyCount;
+  }
+
   function fillFilterSelect(sel, list) {
     const $s = $(sel);
     const cur = $s.val();
@@ -258,12 +468,30 @@
   }
 
   let checkFilter = '';
+  let moldStatusFilter = '';
   $.fn.dataTable.ext.search.push(function (settings, data, dataIndex) {
-    if (settings.nTable.id !== 'tableMaster') return true;
-    if (!checkFilter) return true;
-    const row = settings.aoData[dataIndex]._aData || {};
-    if (checkFilter === 'craft') return String(row['工艺无需检查Y/N'] || '') === 'Y';
-    if (checkFilter === 'point') return String(row['点检无需检查Y/N'] || '') === 'Y';
+    if (settings.nTable.id === 'tableMaster') {
+      if (!checkFilter) return true;
+      const row = settings.aoData[dataIndex]._aData || {};
+      if (checkFilter === 'craft') return String(row['工艺无需检查Y/N'] || '') === 'Y';
+      if (checkFilter === 'point') return String(row['点检无需检查Y/N'] || '') === 'Y';
+      if (checkFilter === 'mold_warn') return Boolean(getMoldWarnReason_(row[MOLD_BIND_FIELD]));
+      return true;
+    }
+    if (settings.nTable.id === 'tableMold') {
+      const row = settings.aoData[dataIndex]._aData || {};
+      const kw = String($('#filterMoldKeyword').val() || '').trim().toLowerCase();
+      if (kw) {
+        const hay = (String(row['模具编号'] || '') + ' ' + String(row['产品名称'] || '') + ' ' + String(row['当前绑定机台'] || '')).toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      if (moldStatusFilter && String(row['状态'] || '') !== moldStatusFilter) return false;
+      const modeVal = String($('#filterMoldScaleMode').val() || '');
+      if (modeVal && String(row['大小轮匹配模式'] || '') !== modeVal) return false;
+      const ownerVal = String($('#filterMoldOwner').val() || '');
+      if (ownerVal && String(row['责任人'] || '') !== ownerVal) return false;
+      return true;
+    }
     return true;
   });
 
@@ -308,13 +536,27 @@
     applyGroupColVisibility();
   });
 
+  function initMoldFilters() {
+    fillFilterSelect('#filterMoldScaleMode', moldScaleModes);
+    fillFilterSelect('#filterMoldOwner', options['责任人']);
+    $('#filterMoldKeyword').off('keyup change').on('keyup change', function () { if (tableMold) tableMold.draw(); });
+    $('#filterMoldStatus').off('change').on('change', function () { moldStatusFilter = this.value; if (tableMold) tableMold.draw(); });
+    $('#filterMoldScaleMode').off('change').on('change', function () { if (tableMold) tableMold.draw(); });
+    $('#filterMoldOwner').off('change').on('change', function () { if (tableMold) tableMold.draw(); });
+  }
+
   function reloadAll() {
-    return loadMachineMaster().then(() => { renderTable(); initFilters(); });
+    return loadMachineMaster().then(() => {
+      renderTable();
+      initFilters();
+      renderMoldTable();
+      initMoldFilters();
+    });
   }
 
   const CHUNK_SIZE = 300; // google.script.run 入参 5 万字符上限保护
 
-  function submitChanges(changes) {
+  function submitChanges(changes, changeReason) {
     const batches = [];
     for (let i = 0; i < changes.length; i += CHUNK_SIZE) batches.push(changes.slice(i, i + CHUNK_SIZE));
     const applied = [];
@@ -328,7 +570,25 @@
         } else {
           reject(new Error((r && r.message) || '保存失败'));
         }
-      }).withFailureHandler(reject).save_MachineMasterData(batch, global_ID, global_Name);
+      }).withFailureHandler(reject).save_MachineMasterData(batch, global_ID, global_Name, changeReason || '');
+    })), Promise.resolve()).then(() => ({ applied: applied, conflicts: conflicts }));
+  }
+
+  function submitMoldChanges(changes, changeReason) {
+    const batches = [];
+    for (let i = 0; i < changes.length; i += CHUNK_SIZE) batches.push(changes.slice(i, i + CHUNK_SIZE));
+    const applied = [];
+    const conflicts = [];
+    return batches.reduce((p, batch) => p.then(() => new Promise((resolve, reject) => {
+      google.script.run.withSuccessHandler(r => {
+        if (r && r.ok) {
+          applied.push(...(r.applied || []));
+          conflicts.push(...(r.conflicts || []));
+          resolve();
+        } else {
+          reject(new Error((r && r.message) || '保存失败'));
+        }
+      }).withFailureHandler(reject).save_MoldMasterData(batch, global_ID, global_Name, changeReason || '');
     })), Promise.resolve()).then(() => ({ applied: applied, conflicts: conflicts }));
   }
 
@@ -351,14 +611,22 @@
       Swal.fire({ icon: 'info', title: swalTitle('没有需要保存的改动', 'No changes'), timer: 1200, showConfirmButton: false });
       return;
     }
-    Swal.fire({
+    const moldChanged = changes.some(c => c['字段'] === MOLD_BIND_FIELD);
+    const colRangeDesc = hasMoldCol ? 'M–U 列（含当前模具号）' : 'M–T 列';
+    const swalOpts = {
       title: swalTitle('保存 ' + changes.length + ' 项改动？', 'Save changes?'),
-      html: swalHtml('将只写入 M–T 列（机型/设备类型/自动化类型/责任人/备份责任人/免检标记），A–L 列不受影响。', 'Only columns M–T will be written.'),
+      html: swalHtml('将只写入 ' + colRangeDesc + '，A–L 列不受影响。' + (moldChanged ? '<br><small class="text-muted">检测到模具绑定变更，可填写变更说明/审批依据记录至变更日志。</small>' : ''), 'Only editable columns will be written.'),
       icon: 'question', showCancelButton: true, confirmButtonText: '保存 / Save', cancelButtonText: '取消 / Cancel'
-    }).then(result => {
+    };
+    if (moldChanged) {
+      swalOpts.input = 'text';
+      swalOpts.inputPlaceholder = '变更说明/审批依据（选填，如换模单号）';
+    }
+    Swal.fire(swalOpts).then(result => {
       if (!result.isConfirmed) return;
+      const reason = moldChanged ? String(result.value || '').trim() : '';
       Swal.fire({ title: swalTitle('保存中...', 'Saving...'), allowOutsideClick: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
-      submitChanges(changes).then(res => {
+      submitChanges(changes, reason).then(res => {
         const conflicts = res.conflicts || [];
         return reloadAll().then(() => {
           if (conflicts.length > 0) { showConflicts(conflicts); return; }
@@ -369,6 +637,110 @@
         Swal.fire({ icon: 'error', title: swalTitle('保存失败', 'Save Failed'), html: swalHtml('改动仍保留在页面上，可重试。' + String(e.message || e), 'Your changes are kept; please retry.') });
       });
     });
+  });
+
+  $('#btnSaveMold').on('click', function () {
+    const changes = collectMoldChanges();
+    if (changes.length === 0) {
+      Swal.fire({ icon: 'info', title: swalTitle('没有需要保存的模具改动', 'No mold changes'), timer: 1200, showConfirmButton: false });
+      return;
+    }
+    const disabling = changes.filter(c => c['字段'] === '状态' && c['新值'] === '停用');
+    const boundDisabled = disabling.filter(c => (boundMachinesByMold[c['模具编号']] || []).length > 0)
+      .map(c => c['模具编号'] + '（绑定：' + boundMachinesByMold[c['模具编号']].join('/') + '）');
+    const warnHtml = boundDisabled.length > 0
+      ? '<div class="text-danger small mt-1">注意：以下拟停用模具仍绑定在机台上：' + escapeAttr(boundDisabled.join('、')) + '。</div>'
+      : '';
+    const opts = {
+      title: swalTitle('保存 ' + changes.length + ' 项模具改动？', 'Save mold changes?'),
+      html: swalHtml('将写入 11 表 Mold 页签并记录变更日志。' + warnHtml, 'Changes will be written to the Mold tab.'),
+      icon: boundDisabled.length > 0 ? 'warning' : 'question',
+      showCancelButton: true, confirmButtonText: '保存 / Save', cancelButtonText: '取消 / Cancel'
+    };
+    if (disabling.length > 0) {
+      opts.input = 'text';
+      opts.inputPlaceholder = '停用说明/审批依据（选填，将记录至变更日志）';
+    }
+    Swal.fire(opts).then(result => {
+      if (!result.isConfirmed) return;
+      const reason = disabling.length > 0 ? String(result.value || '').trim() : '';
+      Swal.fire({ title: swalTitle('保存中...', 'Saving...'), allowOutsideClick: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+      submitMoldChanges(changes, reason).then(res => {
+        const conflicts = res.conflicts || [];
+        return reloadAll().then(() => {
+          if (conflicts.length > 0) { showConflicts(conflicts); return; }
+          Swal.fire({ icon: 'success', title: swalTitle('已保存 ' + res.applied.length + ' 项模具改动', 'Saved'), timer: 1500, showConfirmButton: false });
+        });
+      }).catch(e => {
+        Swal.close();
+        Swal.fire({ icon: 'error', title: swalTitle('保存失败', 'Save Failed'), html: swalHtml(String(e.message || e), 'Please retry.') });
+      });
+    });
+  });
+
+  $('#btnRevertMold').on('click', function () {
+    if (collectMoldChanges().length === 0) {
+      Swal.fire({ icon: 'info', title: swalTitle('没有需要撤销的改动', 'Nothing to revert'), timer: 1200, showConfirmButton: false });
+      return;
+    }
+    renderMoldTable();
+    Swal.fire({ icon: 'success', title: swalTitle('已撤销模具改动', 'Reverted'), timer: 1000, showConfirmButton: false });
+  });
+
+  $('#btnRefreshMold').on('click', function () { $('#btnRefresh').trigger('click'); });
+  $('#btnAuditLogMold').on('click', function () { $('#btnAuditLog').trigger('click'); });
+
+  function fillModalSelect(sel, list, allowEmpty) {
+    const $s = $(sel);
+    $s.empty();
+    if (allowEmpty) $s.append('<option value=""></option>');
+    (list || []).forEach(v => $s.append(`<option value="${escapeAttr(v)}">${escapeAttr(v)}</option>`));
+  }
+
+  $('#btnAddMold').on('click', function () {
+    $('#newMoldNo,#newMoldName,#newMoldStep,#newMoldNote,#newMoldReason').val('');
+    $('#newMoldStatus').val('在用');
+    fillModalSelect('#newMoldType1', moldTypeOptions, false);
+    fillModalSelect('#newMoldType2', moldTypeOptions, false);
+    fillModalSelect('#newMoldAutoType', moldTypeOptions, false);
+    $('#newMoldType1,#newMoldType2,#newMoldAutoType').val('NA');
+    fillModalSelect('#newMoldScaleMode', moldScaleModes, false);
+    fillModalSelect('#newMoldOwner', options['责任人'] || [], true);
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('addMoldModal')).show();
+  });
+
+  $('#btnSubmitAddMold').on('click', function () {
+    const moldNo = String($('#newMoldNo').val() || '').trim().toUpperCase();
+    if (!moldNo) {
+      Swal.fire({ icon: 'warning', title: swalTitle('请填写模具编号', 'Mold No. required') });
+      return;
+    }
+    const payload = {
+      '模具编号': moldNo,
+      '产品名称': String($('#newMoldName').val() || '').trim(),
+      '模具步骤': String($('#newMoldStep').val() || '').trim(),
+      '状态': String($('#newMoldStatus').val() || '在用').trim(),
+      '设备类型1': String($('#newMoldType1').val() || 'NA').trim(),
+      '设备类型2': String($('#newMoldType2').val() || 'NA').trim(),
+      '自动化类型': String($('#newMoldAutoType').val() || 'NA').trim(),
+      '大小轮匹配模式': String($('#newMoldScaleMode').val() || '固定合并').trim(),
+      '责任人': String($('#newMoldOwner').val() || '').trim(),
+      '备注': String($('#newMoldNote').val() || '').trim()
+    };
+    const reason = String($('#newMoldReason').val() || '').trim();
+    Swal.fire({ title: swalTitle('新增中...', 'Creating...'), allowOutsideClick: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+    google.script.run.withSuccessHandler(r => {
+      if (!r || !r.ok) {
+        Swal.fire({ icon: 'error', title: swalTitle('新增失败', 'Create Failed'), html: swalHtml(escapeAttr((r && r.message) || '未知错误'), '') });
+        return;
+      }
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('addMoldModal')).hide();
+      reloadAll().then(() => {
+        Swal.fire({ icon: 'success', title: swalTitle('已新增模具 ' + moldNo, 'Mold Created'), timer: 1500, showConfirmButton: false });
+      });
+    }).withFailureHandler(e => {
+      Swal.fire({ icon: 'error', title: swalTitle('新增失败', 'Create Failed'), html: swalHtml(escapeAttr(String(e.message || e)), '') });
+    }).add_MoldMasterRow(payload, global_ID, global_Name, reason);
   });
 
   $('#btnRevert').on('click', function () {
@@ -451,7 +823,7 @@
 
   // 关页/刷新拦截：有未保存改动时提示
   window.addEventListener('beforeunload', function (e) {
-    if (dirtyCount > 0) { e.preventDefault(); e.returnValue = ''; }
+    if (dirtyCount > 0 || moldDirtyCount > 0) { e.preventDefault(); e.returnValue = ''; }
   });
 
   $(document).ready(function () {
@@ -468,5 +840,6 @@
       Swal.fire({ icon: 'error', title: swalTitle('加载失败', 'Load Failed'), html: swalHtml(String(e.message || e), '') });
     });
     $(document).on('change', '#tableMaster .cell-select, #tableMaster .cell-check', updateDirty);
+    $(document).on('change input', '#tableMold .cell-select, #tableMold .cell-input', updateMoldDirty);
   });
 </script>

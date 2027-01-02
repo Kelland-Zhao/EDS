@@ -37,6 +37,48 @@ var RBM_WEB_LEDGER_HEADERS = [
 var RBM_WEB_ACTIVE_STATUSES = ['待确认', '已排程'];
 var RBM_WEB_VALID_ADJUST_SCALES = ['', '不调整', '改大轮', '改小轮'];
 var RBM_WEB_PENDING_APPROVAL_TAG = '待经理审批';
+var RBM_WEB_MOLD_TYPE_HINTS = [
+  '冷流道', '热流道', '3AX模具保养',
+  '自动模动模年度保养', '自动模定模年度保养',
+  '海天自动模动模年度保养', '海天自动模定模年度保养',
+  'Engel自动模月度保养', 'Mid Tier Whitening双周保养', 'NA'
+];
+
+function rbmWebNormalizeMoldTypeArr_(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  function normTok(v) {
+    var s = String(v || '').trim();
+    return (!s || s.toUpperCase() === 'NULL') ? 'NA' : s;
+  }
+  return [normTok(arr[0]), normTok(arr[1]), normTok(arr[2])];
+}
+
+function rbmWebParseMoldInfoMap_(values) {
+  var map = {};
+  if (!values || values.length <= 1) return map;
+  var h = rbmWebHeaderMap_(values[0] || []);
+  var noIdx = h['模具编号'];
+  if (noIdx === undefined) return map;
+  var stIdx = h['状态'];
+  var t1Idx = h['设备类型1'];
+  var t2Idx = h['设备类型2'];
+  var autoIdx = h['自动化类型'];
+  var modeIdx = h['大小轮匹配模式'];
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i] || [];
+    var moldNo = String(row[noIdx] || '').trim().toUpperCase();
+    if (!moldNo || map[moldNo]) continue;
+    map[moldNo] = {
+      moldNo: moldNo,
+      status: stIdx !== undefined ? String(row[stIdx] || '').trim() : '在用',
+      type1: t1Idx !== undefined ? String(row[t1Idx] || '').trim() : 'NA',
+      type2: t2Idx !== undefined ? String(row[t2Idx] || '').trim() : 'NA',
+      autoType: autoIdx !== undefined ? String(row[autoIdx] || '').trim() : 'NA',
+      scaleMode: modeIdx !== undefined ? (String(row[modeIdx] || '').trim() || '固定合并') : '固定合并'
+    };
+  }
+  return map;
+}
 
 // ==================== 纯辅助函数 ====================
 
@@ -885,10 +927,11 @@ function rbmWebBuildLatestEamDoneMap_(woRows, headerMap, eqToTagMap, todayYmd) {
 /**
  * 将轮次台账行拆解为前端组件级勾选项（主机拆分 本体+自动化；带 V3AX 小机拆分 VIM+V3AX）。
  */
-function rbmWebBuildRoundComponents_(roundRows, priorSkipCounts, eamDoneMap, todayYmd, hostTargetDate) {
+function rbmWebBuildRoundComponents_(roundRows, priorSkipCounts, eamDoneMap, todayYmd, hostTargetDate, moldInfoMap) {
   var comps = [];
   var skips = priorSkipCounts || {};
   var eamMap = eamDoneMap || {};
+  var molds = moldInfoMap || {};
   var today = todayYmd || rbmWebTodayYmd_();
 
   function eamInfoFor(wc, kind) {
@@ -917,6 +960,21 @@ function rbmWebBuildRoundComponents_(roundRows, priorSkipCounts, eamDoneMap, tod
 
     if (role === '模具') {
       var mKey = 'mold:' + (asset || aux);
+      var mInfo = molds[String(asset || aux).trim().toUpperCase()] || null;
+      var origMoldToks = orig.filter(function (t) { return t && t.toUpperCase() !== 'NA'; });
+      var effMoldToks = eff.filter(function (t) { return t && t.toUpperCase() !== 'NA'; });
+      var moldTag = effMoldToks.length ? effMoldToks.join('/') : (origMoldToks.length ? origMoldToks.join('/') : '未配置类型');
+      var mCandidateTypes = [];
+      if (mInfo) {
+        [mInfo.type1, mInfo.type2, mInfo.autoType].forEach(function (t) {
+          var s = String(t || '').trim();
+          if (s && s.toUpperCase() !== 'NA' && mCandidateTypes.indexOf(s) === -1) mCandidateTypes.push(s);
+        });
+      }
+      if (String(r.level || '').trim() === '月保' && mCandidateTypes.indexOf('Engel自动模月度保养') === -1) {
+        mCandidateTypes.push('Engel自动模月度保养');
+      }
+      var isManualOverride = Boolean(r.actualTypes && eff.join('|') !== orig.join('|'));
       comps.push({
         id: mKey,
         group: 'mold',
@@ -924,7 +982,15 @@ function rbmWebBuildRoundComponents_(roundRows, priorSkipCounts, eamDoneMap, tod
         assetNo: asset,
         auxObjNo: aux,
         label: asset + ' 机上模具',
-        codeTag: orig[0] && orig[0] !== 'NA' ? orig[0] : '模具',
+        codeTag: moldTag,
+        origTypes: orig,
+        effectiveTypes: eff,
+        overrideTypes: isManualOverride ? eff : null,
+        moldScaleMode: mInfo ? mInfo.scaleMode : '',
+        moldStatus: mInfo ? mInfo.status : '',
+        moldBaseTypes: mInfo ? [mInfo.type1 || 'NA', mInfo.type2 || 'NA', mInfo.autoType || 'NA'] : orig,
+        moldCandidateTypes: mCandidateTypes,
+        moldUnconfigured: moldTag === '未配置类型',
         checked: scope !== '延至下轮',
         alwaysRecommended: false,
         priorSkipCount: skips[mKey] || 0,
@@ -1054,7 +1120,13 @@ function rbmWebSummarizeScope_(components) {
 function rbmWebBuildRowsPatchFromComponents_(roundRows, compSelections) {
   var selMap = {};
   (compSelections || []).forEach(function (c) {
-    if (c && c.id) selMap[c.id] = { checked: !!c.checked, overrideDate: rbmWebParseYmd_(c.overrideDate || '') };
+    if (c && c.id) {
+      selMap[c.id] = {
+        checked: !!c.checked,
+        overrideDate: rbmWebParseYmd_(c.overrideDate || ''),
+        overrideTypes: rbmWebNormalizeMoldTypeArr_(c.overrideTypes)
+      };
+    }
   });
   var patches = [];
   var execLabels = [];
@@ -1072,13 +1144,15 @@ function rbmWebBuildRowsPatchFromComponents_(roundRows, compSelections) {
       var mSel = selMap[mKey];
       var mChecked = mSel ? mSel.checked : true;
       var mScope = mChecked ? '本次执行' : '延至下轮';
+      var mTypes = (mSel && mSel.overrideTypes) ? mSel.overrideTypes : orig;
+      var mToks = mTypes.filter(function (t) { return t && t.toUpperCase() !== 'NA'; });
       patches.push({
         rowRole: role, assetNo: asset, auxObjNo: aux,
         execScope: mScope,
-        actualTypes: mChecked ? rbmWebFormatActualTypes_(orig) : '',
+        actualTypes: mChecked ? rbmWebFormatActualTypes_(mTypes) : '',
         overrideDate: mChecked && mSel ? mSel.overrideDate : ''
       });
-      if (mChecked) execLabels.push(asset);
+      if (mChecked) execLabels.push(mToks.length ? (asset + '(' + mToks.join('/') + ')') : asset);
       else skipLabels.push(asset);
       continue;
     }
@@ -1528,7 +1602,7 @@ function rbmWebBuildDashboardModel_(params) {
     var calcDelay = (host.d0 && targetDate) ? rbmWebDiffDays_(targetDate, host.d0) : (host.cumDelayDays !== '' ? Number(host.cumDelayDays) : null);
 
     var priorSkipCounts = rbmWebComputePriorSkipCounts_(ledgerRows, host.configKey, Number(host.roundNo || 0));
-    var components = rbmWebBuildRoundComponents_(grp.rows, priorSkipCounts, params.eamDoneMap || {}, params.todayYmd || '', targetDate);
+    var components = rbmWebBuildRoundComponents_(grp.rows, priorSkipCounts, params.eamDoneMap || {}, params.todayYmd || '', targetDate, params.moldInfoMap || {});
     var scopeSummary = rbmWebSummarizeScope_(components);
     var pendingChange = rbmWebExtractPendingChange_(host.cancelNote || '');
     var consecSkipHits = [];
@@ -1743,7 +1817,8 @@ function rbmWebBuildDashboardModel_(params) {
     approvalRounds: approvalRounds,
     historyRounds: historyRounds,
     devicesStatus: devicesStatus,
-    scheduleCalendar: scheduleCalendar
+    scheduleCalendar: scheduleCalendar,
+    moldTypeOptions: params.moldTypeOptions || RBM_WEB_MOLD_TYPE_HINTS.slice()
   };
 }
 
@@ -2071,9 +2146,18 @@ function rbmWebApplyManagerDecision_(ledgerRows, payload, user, nowStr) {
       var dateMoved = staged.prevDate && staged.nextTargetDate && staged.prevDate !== staged.nextTargetDate;
       immediatePmPlanSync = dateMoved ? 'dateMove' : 'overwrite';
       var nextSyncVal = dateMoved ? ('待改期|' + staged.prevDate + '|' + nowStr) : ('待覆写|' + nowStr);
+      var patchByKey = {};
+      if (Array.isArray(staged.nextRowsPatch)) {
+        staged.nextRowsPatch.forEach(function (pt) {
+          if (pt) {
+            patchByKey[String(pt.rowRole || '') + '|' + String(pt.assetNo || '') + '|' + String(pt.auxObjNo || '')] = pt;
+          }
+        });
+      }
       for (var sa = 0; sa < roundIndices.length; sa++) {
         var rRow = out[roundIndices[sa]];
-        var rPatch = Array.isArray(staged.nextRowsPatch) ? staged.nextRowsPatch[sa] : null;
+        var rKey = String(rRow.rowRole || '') + '|' + String(rRow.assetNo || '') + '|' + String(rRow.auxObjNo || '');
+        var rPatch = patchByKey[rKey] || (Array.isArray(staged.nextRowsPatch) ? staged.nextRowsPatch[sa] : null);
         rRow.adjustScale = staged.nextAdjustScale || '';
         rRow.effectiveDuration = staged.nextEffectiveDuration || rRow.duration;
         if (rPatch) {
@@ -2417,7 +2501,7 @@ function rbmWebBuildPendingPmPlanRows_(ledgerRows, cfg, configsMap) {
       r.assetNo,
       rowDur,
       pmTypeLabel,
-      '=if(row()=1,"机型",IF(indirect("F"&row())="","",vlookup(indirect("F"&row()),\'初始设置\'!N:O,2,0)))',
+      '=if(row()=1,"机型",IF(indirect("F"&row())="","",IFERROR(vlookup(indirect("F"&row()),\'初始设置\'!N:O,2,0),IF(LEFT(indirect("F"&row()),1)="M","Mod",""))))',
       '=if(row()=1,"类别",if(OR(indirect("R"&row())<>"",indirect("S"&row())<>""),Join("/",unique(TRANSPOSE({IF(indirect("F"&row())="","",split(VLOOKUP(indirect("I"&row()),\'初始设置\'!X:Y,2,0),"/")),filter(indirect("R"&row()&":S"&row()),indirect("R"&row()&":S"&row())<>"")}))),IF(indirect("F"&row())="","",if(indirect("H"&row())="模内机械手月保养","PM",VLOOKUP(indirect("I"&row()),\'初始设置\'!X:Y,2,0)))))',
       effTypes[0],
       effTypes[1],
@@ -2589,11 +2673,18 @@ function rbmWebReadLastLog_(ss) {
 
 function rbmWebWriteLedgerAll_(ledgerSheet, ledgerRows) {
   if (!ledgerRows || ledgerRows.length === 0) return;
-  if (ledgerSheet.getLastColumn() < RBM_WEB_LEDGER_HEADERS.length) {
-    ledgerSheet.getRange(1, 1, 1, RBM_WEB_LEDGER_HEADERS.length).setValues([RBM_WEB_LEDGER_HEADERS]);
+  var expectedLen = RBM_WEB_LEDGER_HEADERS.length;
+  if (typeof ledgerSheet.getMaxColumns === 'function' && typeof ledgerSheet.insertColumnsAfter === 'function') {
+    var maxCols = ledgerSheet.getMaxColumns();
+    if (maxCols < expectedLen) {
+      ledgerSheet.insertColumnsAfter(Math.max(1, maxCols), expectedLen - maxCols);
+    }
+  }
+  if (ledgerSheet.getLastColumn() < expectedLen) {
+    ledgerSheet.getRange(1, 1, 1, expectedLen).setValues([RBM_WEB_LEDGER_HEADERS]);
   }
   var out = ledgerRows.map(rbmWebLedgerObjToArray_);
-  ledgerSheet.getRange(2, 1, out.length, RBM_WEB_LEDGER_HEADERS.length).setValues(out);
+  ledgerSheet.getRange(2, 1, out.length, expectedLen).setValues(out);
 }
 
 function rbmWebApplyOpsToPmPlanSheet_(targetSheet, ops) {
@@ -2723,7 +2814,19 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
     }
 
     var eamDoneMap = {};
+    var moldInfoMap = {};
     var todayYmd = rbmWebTodayYmd_();
+    if (cfg.ACTIVE_MACHINE_SS_ID) {
+      try {
+        var moldWs = SpreadsheetApp.openById(cfg.ACTIVE_MACHINE_SS_ID).getSheetByName('Mold');
+        if (moldWs) moldInfoMap = rbmWebParseMoldInfoMap_(moldWs.getDataRange().getDisplayValues());
+      } catch (moldErr) {
+        console.warn('RBM_WEB 读取 11 表 Mold 页签失败:', moldErr);
+      }
+    }
+    var moldTypeOptions = (typeof getMM_DeviceTypeOptions_ === 'function' && typeof buildMM_MoldTypeOptions_ === 'function')
+      ? buildMM_MoldTypeOptions_(getMM_DeviceTypeOptions_())
+      : RBM_WEB_MOLD_TYPE_HINTS.slice();
     if (cfg.WORKORDER_SS_ID) {
       try {
         var eqMap = {};
@@ -2765,6 +2868,8 @@ function getRbmScheduleDashboard(edsId, edsName, processCode) {
       pmPlanEvents: pmPlanEvents,
       calendarWarning: calendarWarning,
       eamDoneMap: eamDoneMap,
+      moldInfoMap: moldInfoMap,
+      moldTypeOptions: moldTypeOptions,
       todayYmd: todayYmd
     });
     model.ok = true;
@@ -3095,6 +3200,9 @@ if (typeof module !== 'undefined') {
     rbmWebApplyCancelRound_: rbmWebApplyCancelRound_,
     rbmWebApplyActivateMachine_: rbmWebApplyActivateMachine_,
     rbmWebBuildPendingPmPlanRows_: rbmWebBuildPendingPmPlanRows_,
-    rbmWebPlanMasterUpdates_: rbmWebPlanMasterUpdates_
+    rbmWebPlanMasterUpdates_: rbmWebPlanMasterUpdates_,
+    rbmWebWriteLedgerAll_: rbmWebWriteLedgerAll_,
+    rbmWebParseMoldInfoMap_: rbmWebParseMoldInfoMap_,
+    rbmWebBuildRowsPatchFromComponents_: rbmWebBuildRowsPatchFromComponents_
   };
 }

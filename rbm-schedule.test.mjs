@@ -626,4 +626,78 @@ describe('方案 B：组件级范围、M3模具正则、连续跳过审批与已
     assert.equal(rApp.rows[1].execScope, '延至下轮');
     assert.match(rApp.rows[0].syncStatus, /^待覆写\|/);
   });
+
+  it('rbmWebWriteLedgerAll_ 遇到 30 列旧网格自动 insertColumnsAfter 扩至 32 列', () => {
+    let maxCols = 30;
+    let lastCol = 30;
+    let insertArgs = null;
+    const mockSheet = {
+      getMaxColumns: () => maxCols,
+      insertColumnsAfter: (pos, n) => { insertArgs = [pos, n]; maxCols += n; },
+      getLastColumn: () => lastCol,
+      getRange: (r, c, nr, nc) => ({
+        setValues: (vals) => {
+          if (c + nc - 1 > maxCols) throw new Error('The coordinates or dimensions of the range are invalid.');
+          lastCol = Math.max(lastCol, c + nc - 1);
+        }
+      })
+    };
+    rbm.rbmWebWriteLedgerAll_(mockSheet, [{
+      roundId: 'H1HTA755_常规保养_01', configKey: 'H1HTA755_常规保养', rowRole: '主机',
+      assetNo: 'H1HTA755', auxObjNo: 'H1HTA755', roundNo: 1, level: '常规保养', strategyType: '6AX',
+      duration: 32, status: '待确认'
+    }]);
+    assert.deepEqual(insertArgs, [30, 2]);
+    assert.equal(maxCols, 32);
+    assert.equal(lastCol, 32);
+  });
+
+  it('模具 codeTag 完整拼接、未配置类型标记、单轮 overrideTypes 触发已排程审批、对象键匹配补丁与 Col I 公式', () => {
+    const moldInfoMap = rbm.rbmWebParseMoldInfoMap_([
+      ['模具编号', '产品名称', '模具步骤', '状态', '设备类型1', '设备类型2', '自动化类型', '大小轮匹配模式', '责任人', '备注'],
+      ['m1im0047', 'Engel Mold', '4', '在用', '自动模动模年度保养', '自动模定模年度保养', '3AX模具保养', '按主机大小轮切换', '林飞', '']
+    ]);
+    const compsFull = rbm.rbmWebBuildRoundComponents_([
+      { rowRole: '模具', assetNo: 'M1IM0047', auxObjNo: 'M1IM0047', level: '常规保养', type1: '冷流道', type2: '热流道', autoType: '3AX模具保养', execScope: '', actualTypes: '' },
+      { rowRole: '模具', assetNo: 'M1IM9999', auxObjNo: 'M1IM9999', level: '常规保养', type1: 'NA', type2: 'NA', autoType: 'NA', execScope: '', actualTypes: '' }
+    ], {}, {}, '2027-01-03', '2027-01-23', moldInfoMap);
+    assert.equal(compsFull[0].codeTag, '冷流道/热流道/3AX模具保养');
+    assert.equal(compsFull[0].moldScaleMode, '按主机大小轮切换');
+    assert.equal(compsFull[1].codeTag, '未配置类型');
+    assert.equal(compsFull[1].moldUnconfigured, true);
+
+    // 已排程轮次：仅修改模具单轮类型 overrideTypes → 必须触发 scopeChanged 走审批
+    const syncedRows = [
+      { roundId: 'E0EN0010_常规保养_04', configKey: 'E0EN0010_常规保养', rowRole: '主机', assetNo: 'E0EN0010', auxObjNo: 'E0EN0010', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: 'ENG', type2: 'NA', autoType: '5AX', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', needAdjust: '否', adjustDate: '', status: '已排程', syncStatus: '已插入_2027-01-03', execScope: '本次执行', actualTypes: 'ENG|NA|5AX', dynamicFlag: '', cancelNote: '' },
+      { roundId: 'E0EN0010_常规保养_04', configKey: 'E0EN0010_常规保养', rowRole: '模具', assetNo: 'M1IM0047', auxObjNo: 'M1IM0047', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: '自动模定模年度保养', type2: 'NA', autoType: 'NA', triggerDate: '2027-01-02', d0: '2027-01-12', planDate: '2027-01-23', needAdjust: '否', adjustDate: '', status: '已排程', syncStatus: '已插入_2027-01-03', execScope: '本次执行', actualTypes: '自动模定模年度保养|NA|NA', dynamicFlag: '', cancelNote: '' }
+    ];
+    const confEng = { configKey: 'E0EN0010_常规保养', strategyType: 'FCS & ENG', level: '常规保养', durConfig: '[80,32]' };
+    const rMoldOverride = rbm.rbmWebApplyConfirmToLedger_(syncedRows, { 'E0EN0010_常规保养': confEng }, {
+      roundId: 'E0EN0010_常规保养_04', needAdjust: '否', adjustScale: '不调整', reason: '本轮改做动模',
+      components: [
+        { id: 'host_auto:E0EN0010', checked: true },
+        { id: 'host_body:E0EN0010', checked: true },
+        { id: 'mold:M1IM0047', checked: true, overrideTypes: ['自动模动模年度保养', 'NA', 'NA'] }
+      ]
+    }, planner, { DELAY_APPROVAL_DAYS: '30' }, '2027-01-04 09:00:00');
+    assert.equal(rMoldOverride.ok, true);
+    assert.equal(rMoldOverride.needsApproval, true);
+    assert.equal(rMoldOverride.stagedPostSync, true);
+
+    // 模拟台账行顺序倒置（模具行插在主机行前），经理批准须按 rowRole|assetNo|auxObjNo 精准匹配补丁
+    const reorderedRows = [rMoldOverride.rows[1], rMoldOverride.rows[0]];
+    const rApproveReordered = rbm.rbmWebApplyManagerDecision_(reorderedRows, {
+      roundId: 'E0EN0010_常规保养_04', decision: 'approve', comment: '同意换做动模'
+    }, manager, '2027-01-04 10:00:00');
+    assert.equal(rApproveReordered.ok, true);
+    assert.equal(rApproveReordered.rows[0].rowRole, '模具');
+    assert.equal(rApproveReordered.rows[0].actualTypes, '自动模动模年度保养|NA|NA');
+    assert.equal(rApproveReordered.rows[1].actualTypes, 'ENG|NA|5AX');
+
+    // Col I 公式含 IFERROR Mod 回退
+    const plan = rbm.rbmWebBuildPendingPmPlanRows_([
+      { roundId: 'E0EN0010_常规保养_04', configKey: 'E0EN0010_常规保养', rowRole: '模具', assetNo: 'M1IM0047', auxObjNo: 'M1IM0047', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: '自动模定模年度保养', type2: 'NA', autoType: 'NA', d0: '2027-01-12', planDate: '2027-01-23', needAdjust: '否', status: '待确认', syncStatus: '', execScope: '本次执行', actualTypes: '自动模动模年度保养|NA|NA' }
+    ], { DELAY_APPROVAL_DAYS: '30' }, {});
+    assert.equal(plan.toInsert[0].row21[8], '=if(row()=1,"机型",IF(indirect("F"&row())="","",IFERROR(vlookup(indirect("F"&row()),\'初始设置\'!N:O,2,0),IF(LEFT(indirect("F"&row()),1)="M","Mod",""))))');
+  });
 });

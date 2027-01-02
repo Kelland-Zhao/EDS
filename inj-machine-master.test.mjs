@@ -560,3 +560,92 @@ test('读取主数据：变更日志读不到时返回空数组，不影响主�
   assert.equal(r.rows.length, 1);
   assert.deepEqual(r.auditRows, []);
 });
+
+// ===== 21 列当前模具号 + Mold 页签 CRUD + LockService + 前端语法检查 =====
+test('21 列兼容：读取/保存 当前模具号（转大写+变更说明写入审计日志），A-L 不动', () => {
+  const WC_HEADERS_21 = WC_HEADERS.concat(['当前模具号']);
+  const r21 = new Array(21).fill('');
+  r21[0] = 'H1HTA755';
+  r21[12] = '6AX';
+  r21[13] = 'HIM';
+  r21[14] = 'NA';
+  r21[15] = '6AX';
+  r21[20] = 'M3IM0087';
+  setupMM({
+    headers: WC_HEADERS_21,
+    rows: [r21],
+    typeOptions: [['机型'], ['6AX']],
+  });
+  fakeSS[MM_WC_SS_ID]['Mold'] = fakeSheet([
+    ['模具编号', '产品名称', '模具步骤', '状态', '设备类型1', '设备类型2', '自动化类型', '大小轮匹配模式', '责任人', '备注'],
+    ['M3IM0087', 'Brush A', '4', '在用', '冷流道', 'NA', 'NA', '固定合并', '林飞', ''],
+  ]);
+
+  const loaded = globalThis.get_MachineMasterData();
+  assert.equal(loaded.hasMoldCol, true);
+  assert.equal(loaded.hasMoldSheet, true);
+  assert.deepEqual(loaded.editHeaders.slice(-1), ['当前模具号']);
+  assert.equal(loaded.moldRows.length, 1);
+
+  let lockAcquired = false;
+  let lockReleased = false;
+  globalThis.LockService = {
+    getScriptLock: () => ({
+      tryLock: () => { lockAcquired = true; return true; },
+      releaseLock: () => { lockReleased = true; },
+    }),
+  };
+
+  try {
+    const saved = globalThis.save_MachineMasterData([
+      { 机台号: 'H1HTA755', 字段: '当前模具号', 旧值: 'M3IM0087', 新值: ' m1im0099 ' },
+    ], '69063', '赵阳', '换模单 #2027-01');
+    assert.equal(saved.ok, true);
+    assert.equal(lockAcquired, true);
+    assert.equal(lockReleased, true);
+    assert.equal(fakeSS[MM_WC_SS_ID]['Workcenter']._rows[1][20], 'M1IM0099');
+    const logRows = fakeSS[MM_WC_SS_ID]['变更日志']._rows;
+    assert.equal(logRows[1][3], 'H1HTA755');
+    assert.equal(logRows[1][4], '当前模具号');
+    assert.equal(logRows[1][6], 'M1IM0099（说明：换模单 #2027-01）');
+  } finally {
+    delete globalThis.LockService;
+  }
+});
+
+test('Mold 页签 CRUD：新增（自动建表/转大写/防重复）与编辑停用记录原因', () => {
+  setupMM({ rows: [wcRow({ Workcenter: 'E0EN0010', 机型: 'ENG' })], typeOptions: [['机型'], ['ENG']] });
+  const added = globalThis.add_MoldMasterRow({
+    模具编号: 'm1im0047',
+    产品名称: 'Test Handle',
+    模具步骤: '2',
+    状态: '在用',
+    设备类型1: '自动模动模年度保养',
+    设备类型2: '自动模定模年度保养',
+    自动化类型: 'NA',
+    大小轮匹配模式: '按主机大小轮切换',
+    责任人: '林飞',
+    备注: 'init',
+  }, '69063', '赵阳', '新模建档');
+  assert.equal(added.ok, true);
+  assert.equal(added.row['模具编号'], 'M1IM0047');
+
+  const dup = globalThis.add_MoldMasterRow({ 模具编号: 'M1IM0047' }, '69063', '赵阳', '');
+  assert.equal(dup.ok, false);
+  assert.ok(dup.message.includes('已存在'));
+
+  const updated = globalThis.save_MoldMasterData([
+    { 模具编号: 'M1IM0047', 字段: '状态', 旧值: '在用', 新值: '停用' },
+  ], '69063', '赵阳', '模具封存');
+  assert.equal(updated.ok, true);
+  assert.equal(fakeSS[MM_WC_SS_ID]['Mold']._rows[1][3], '停用');
+
+  const auditRows = fakeSS[MM_WC_SS_ID]['变更日志']._rows;
+  assert.equal(auditRows[1][4], '新增模具');
+  assert.equal(auditRows[2][4], '状态');
+  assert.equal(auditRows[2][6], '停用（说明：模具封存）');
+});
+
+test('INJ_MachineMaster-js.html 脚本语法有效（vm.Script 编译通过）', () => {
+  assert.doesNotThrow(() => new vm.Script(pageJs, { filename: 'INJ_MachineMaster-js.html' }));
+});

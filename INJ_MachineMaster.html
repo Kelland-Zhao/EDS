@@ -100,9 +100,29 @@
         /* A–L 只读列灰底 */
         #tableMaster td.readonly-cell { background: #f1f3f5; color: #495057; }
         /* 改动单元格黄底 */
-        #tableMaster td.cell-dirty { background: #fff3cd !important; }
-        #tableMaster td .cell-select { width: 100%; min-width: 0; font-size: 12px; padding: 1px 2px; }
+        #tableMaster td.cell-dirty, #tableMold td.cell-dirty { background: #fff3cd !important; }
+        #tableMaster td.cell-mold-warn { background: #ffe5d0 !important; box-shadow: inset 0 0 0 1px #fd7e14; }
+        #tableMaster td .cell-select, #tableMold td .cell-select, #tableMold td .cell-input { width: 100%; min-width: 0; font-size: 12px; padding: 1px 2px; }
         #tableMaster td .cell-check { width: 15px; height: 15px; cursor: pointer; }
+        #tableMold { table-layout: fixed; width: 100%; margin: 0 !important; }
+        #tableMold thead th {
+            background-color: #E60012 !important;
+            color: white !important;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+            text-align: center !important;
+            font-size: 12px;
+            font-weight: 700;
+            line-height: 1.2;
+            padding: 6px 3px;
+            vertical-align: middle;
+            white-space: normal;
+        }
+        #tableMold th, #tableMold td { padding: 4px 3px; font-size: 12px; vertical-align: middle; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+        #tableMold td.readonly-cell { background: #f1f3f5; color: #495057; }
+        .mm-tabs .nav-link { font-size: 13px; font-weight: 600; color: #495057; }
+        .mm-tabs .nav-link.active { color: #E60012; border-color: #dee2e6 #dee2e6 #fff; border-top: 2px solid #E60012; }
 
         /* 默认隐藏 6 个只读分组列（机器性能 / HIM/Auto / VIM-1~4），腾出的 22.5% 宽度
            自动分给其余列。用 CSS 隐藏而不是 DataTables 的 column().visible()：
@@ -183,55 +203,187 @@
             </div>
         </div>
 
-        <!-- 筛选栏 -->
-        <div class="filter-bar">
-            <div class="row g-2 align-items-end">
-                <div class="col-6 col-md-3 col-lg-2">
-                    <label class="form-label">机台号<br>Workcenter</label>
-                    <input id="filterWorkcenter" class="form-control form-control-sm" placeholder="关键字">
+        <!-- 双页签切换：机台 Workcenter / 模具 Mold -->
+        <ul class="nav nav-tabs mm-tabs mb-2" id="mmMainTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link active" id="tab-wc-btn" data-bs-toggle="tab" data-bs-target="#tab-wc-pane" type="button" role="tab">
+                    机台主数据 / Workcenter
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" id="tab-mold-btn" data-bs-toggle="tab" data-bs-target="#tab-mold-pane" type="button" role="tab">
+                    模具主数据 / Mold <span class="badge bg-secondary ms-1" id="moldTabCount">0</span>
+                </button>
+            </li>
+        </ul>
+
+        <div class="tab-content" id="mmTabContent">
+            <!-- Tab 1: 机台主数据 -->
+            <div class="tab-pane fade show active" id="tab-wc-pane" role="tabpanel">
+                <!-- 筛选栏 -->
+                <div class="filter-bar">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">机台号<br>Workcenter</label>
+                            <input id="filterWorkcenter" class="form-control form-control-sm" placeholder="关键字">
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">机型<br>Machine Model</label>
+                            <select id="filterMachineType" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">设备类型1<br>Device Type 1</label>
+                            <select id="filterDeviceType" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">责任人<br>Owner</label>
+                            <select id="filterOwner" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">状态筛选<br>Status / Check</label>
+                            <select id="filterCheck" class="form-select form-select-sm">
+                                <option value="">全部 / All</option>
+                                <option value="craft">工艺免检 / Craft</option>
+                                <option value="point">点检免检 / Point</option>
+                                <option value="mold_warn">模具配置异常 / Mold Issue</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
-                <div class="col-6 col-md-3 col-lg-2">
-                    <label class="form-label">机型<br>Machine Model</label>
-                    <select id="filterMachineType" class="form-select form-select-sm"></select>
+
+                <!-- 分组：主数据表格 -->
+                <div class="section-title">
+                    注塑机台主数据 / IM MACHINE MASTER
+                    <span class="toolbar">
+                        <span class="dirty-tip">待保存 <span id="dirtyCount">0</span> 项 / Pending</span>
+                        <label class="form-check form-switch d-inline-flex align-items-center m-0" style="font-size:12px;cursor:pointer;">
+                            <input class="form-check-input m-0" type="checkbox" role="switch" id="chkGroupCols" style="cursor:pointer;">
+                            <span class="ms-1">显示分组列<br>Group Cols</span>
+                        </label>
+                        <button type="button" class="btn btn-primary" id="btnSave">保存<br>Save</button>
+                        <button type="button" class="btn btn-secondary" id="btnRevert">撤销更改<br>Revert</button>
+                        <button type="button" class="btn btn-secondary" id="btnRefresh">刷新<br>Refresh</button>
+                        <button type="button" class="btn btn-secondary" id="btnAuditLog">变更日志<br>Audit Log</button>
+                    </span>
                 </div>
-                <div class="col-6 col-md-3 col-lg-2">
-                    <label class="form-label">设备类型1<br>Device Type 1</label>
-                    <select id="filterDeviceType" class="form-select form-select-sm"></select>
+                <div class="alert alert-warning py-2 d-none" id="dupWarn" style="font-size:13px;"></div>
+                <div class="alert alert-warning py-2 d-none" id="enumWarn" style="font-size:13px;"></div>
+                <div class="alert alert-warning py-2 d-none" id="moldColWarn" style="font-size:13px;"></div>
+                <div class="table-wrapper">
+                    <table id="tableMaster" class="display bilingual-table" style="width:100%"></table>
                 </div>
-                <div class="col-6 col-md-3 col-lg-2">
-                    <label class="form-label">责任人<br>Owner</label>
-                    <select id="filterOwner" class="form-select form-select-sm"></select>
+            </div>
+
+            <!-- Tab 2: 模具主数据 -->
+            <div class="tab-pane fade" id="tab-mold-pane" role="tabpanel">
+                <div class="filter-bar">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">模具编号/名称<br>Mold No. / Name</label>
+                            <input id="filterMoldKeyword" class="form-control form-control-sm" placeholder="关键字">
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">状态<br>Status</label>
+                            <select id="filterMoldStatus" class="form-select form-select-sm">
+                                <option value="">全部 / All</option>
+                                <option value="在用">在用 / Active</option>
+                                <option value="停用">停用 / Disabled</option>
+                            </select>
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">大小轮匹配模式<br>Scale Mode</label>
+                            <select id="filterMoldScaleMode" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3 col-lg-2">
+                            <label class="form-label">责任人<br>Owner</label>
+                            <select id="filterMoldOwner" class="form-select form-select-sm"></select>
+                        </div>
+                    </div>
                 </div>
-                <div class="col-6 col-md-3 col-lg-2">
-                    <label class="form-label">免检状态<br>No-Check</label>
-                    <select id="filterCheck" class="form-select form-select-sm">
-                        <option value="">全部 / All</option>
-                        <option value="craft">工艺免检 / Craft</option>
-                        <option value="point">点检免检 / Point</option>
-                    </select>
+
+                <div class="section-title">
+                    模具保养主数据 / MOLD PM MASTER
+                    <span class="toolbar">
+                        <span class="dirty-tip">待保存 <span id="moldDirtyCount">0</span> 项 / Pending</span>
+                        <button type="button" class="btn btn-success" id="btnAddMold">新增模具<br>Add Mold</button>
+                        <button type="button" class="btn btn-primary" id="btnSaveMold">保存模具<br>Save</button>
+                        <button type="button" class="btn btn-secondary" id="btnRevertMold">撤销更改<br>Revert</button>
+                        <button type="button" class="btn btn-secondary" id="btnRefreshMold">刷新<br>Refresh</button>
+                        <button type="button" class="btn btn-secondary" id="btnAuditLogMold">变更日志<br>Audit Log</button>
+                    </span>
+                </div>
+                <div class="alert alert-info py-2 d-none" id="moldSheetTip" style="font-size:13px;"></div>
+                <div class="table-wrapper">
+                    <table id="tableMold" class="display bilingual-table" style="width:100%"></table>
                 </div>
             </div>
         </div>
+    </div>
 
-        <!-- 分组：主数据表格 -->
-        <div class="section-title">
-            注塑机台主数据 / IM MACHINE MASTER
-            <span class="toolbar">
-                <span class="dirty-tip">待保存 <span id="dirtyCount">0</span> 项 / Pending</span>
-                <label class="form-check form-switch d-inline-flex align-items-center m-0" style="font-size:12px;cursor:pointer;">
-                    <input class="form-check-input m-0" type="checkbox" role="switch" id="chkGroupCols" style="cursor:pointer;">
-                    <span class="ms-1">显示分组列<br>Group Cols</span>
-                </label>
-                <button type="button" class="btn btn-primary" id="btnSave">保存<br>Save</button>
-                <button type="button" class="btn btn-secondary" id="btnRevert">撤销更改<br>Revert</button>
-                <button type="button" class="btn btn-secondary" id="btnRefresh">刷新<br>Refresh</button>
-                <button type="button" class="btn btn-secondary" id="btnAuditLog">变更日志<br>Audit Log</button>
-            </span>
-        </div>
-        <div class="alert alert-warning py-2 d-none" id="dupWarn" style="font-size:13px;"></div>
-        <div class="alert alert-warning py-2 d-none" id="enumWarn" style="font-size:13px;"></div>
-        <div class="table-wrapper">
-            <table id="tableMaster" class="display bilingual-table" style="width:100%"></table>
+    <!-- 新增模具弹窗 -->
+    <div class="modal fade" id="addMoldModal" tabindex="-1" aria-labelledby="addMoldModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="addMoldModalLabel">新增模具 / Add Mold</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-2">
+                        <div class="col-6 col-md-4">
+                            <label class="form-label small fw-semibold">模具编号 <span class="text-danger">*</span></label>
+                            <input id="newMoldNo" class="form-control form-control-sm text-uppercase" placeholder="如 M1IM0123">
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <label class="form-label small fw-semibold">产品名称</label>
+                            <input id="newMoldName" class="form-control form-control-sm">
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <label class="form-label small fw-semibold">模具步骤</label>
+                            <input id="newMoldStep" class="form-control form-control-sm" placeholder="如 1步/4腔">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">状态</label>
+                            <select id="newMoldStatus" class="form-select form-select-sm">
+                                <option value="在用">在用</option>
+                                <option value="停用">停用</option>
+                            </select>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">设备类型1</label>
+                            <select id="newMoldType1" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">设备类型2</label>
+                            <select id="newMoldType2" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">自动化类型</label>
+                            <select id="newMoldAutoType" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <label class="form-label small fw-semibold">大小轮匹配模式</label>
+                            <select id="newMoldScaleMode" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <label class="form-label small fw-semibold">责任人</label>
+                            <select id="newMoldOwner" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-12 col-md-4">
+                            <label class="form-label small fw-semibold">备注</label>
+                            <input id="newMoldNote" class="form-control form-control-sm">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-semibold">变更说明/审批依据（选填）</label>
+                            <input id="newMoldReason" class="form-control form-control-sm" placeholder="如 新模导入 / ECR 编号">
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">取消 / Cancel</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btnSubmitAddMold">确认新增 / Create</button>
+                </div>
+            </div>
         </div>
     </div>
 
