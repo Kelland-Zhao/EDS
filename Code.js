@@ -128,6 +128,66 @@ function findRowByPMNo(ws, pmNo) {
   return -1;
 }
 
+// PM_Plan_weekly 缓存键生成与失效（写状态后立即清缓存，避免 5 分钟内页面显示旧状态）
+function getPMPlanWeeklyCacheKey_(date) {
+  return "PM_Plan_weekly_" + Utilities.formatDate(date || new Date(), "Asia/Hong_Kong", "yyyyWW");
+}
+
+function invalidatePMPlanWeeklyCache_() {
+  try {
+    if (typeof CacheService === "undefined" || !CacheService.getScriptCache) return;
+    var cache = CacheService.getScriptCache();
+    var now = new Date();
+    var prev = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    var next = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    var keys = [
+      getPMPlanWeeklyCacheKey_(now),
+      getPMPlanWeeklyCacheKey_(prev),
+      getPMPlanWeeklyCacheKey_(next),
+    ];
+    if (typeof cache.removeAll === "function") {
+      cache.removeAll(keys);
+    } else if (typeof cache.remove === "function") {
+      for (var i = 0; i < keys.length; i++) cache.remove(keys[i]);
+    }
+  } catch (e) {
+    // 忽略缓存清理异常，不影响主流程写入
+  }
+}
+
+// 安全追加 PM 记录行：
+// 1) 若工作表挂有筛选器先自动移除，防止 Apps Script appendRow 静默丢行；
+// 2) 弃用 appendRow，改为扫描 A 列定位最后非空行后单次 setValues 原子写入完整列（合并表固定写至 23 列 V/W）。
+function appendPMRecordRow_(ws, rowValues, isMerged, process, workshop) {
+  if (typeof ws.getFilter === "function") {
+    var filter = ws.getFilter();
+    if (filter && typeof filter.remove === "function") {
+      filter.remove();
+    }
+  }
+  var lastRow = ws.getLastRow();
+  var targetRow = 2;
+  if (lastRow >= 1) {
+    var colA = ws.getRange(1, 1, lastRow, 1).getValues();
+    var lastDataRow = 0;
+    for (var i = colA.length - 1; i >= 0; i--) {
+      if (colA[i][0] !== "" && colA[i][0] !== null && colA[i][0] !== undefined) {
+        lastDataRow = i + 1;
+        break;
+      }
+    }
+    targetRow = lastDataRow + 1;
+  }
+  var fullRow = rowValues.slice();
+  if (isMerged) {
+    while (fullRow.length < 23) fullRow.push("");
+    fullRow[21] = process || "";
+    fullRow[22] = workshop || "";
+  }
+  ws.getRange(targetRow, 1, 1, fullRow.length).setValues([fullRow]);
+  return targetRow;
+}
+
 // ===== PM任务验证 - 配置常量（数据存 PM_DB_ID 表格中的独立 sheet）=====
 var PM_TASK_VERIFY_SHEET_NAME = "PM_Task_Verify";
 var PM_TASK_VERIFY_HEADER = ["PM No.", "Workcenter", "Task No", "Task Description", "Resource",
@@ -2077,7 +2137,9 @@ function getPlan_weekly() {
   try {
     // 缓存：按周缓存，5分钟内重复访问直接返回
     var cache = CacheService.getScriptCache();
-    var cacheKey = "PM_Plan_weekly_" + Utilities.formatDate(new Date(), "Asia/Hong_Kong", "yyyyWW");
+    var cacheKey = typeof getPMPlanWeeklyCacheKey_ === "function"
+      ? getPMPlanWeeklyCacheKey_(new Date())
+      : ("PM_Plan_weekly_" + Utilities.formatDate(new Date(), "Asia/Hong_Kong", "yyyyWW"));
     var cached = cache.get(cacheKey);
     if (cached) {
       return JSON.parse(cached);
@@ -2496,7 +2558,10 @@ function PMgemerate(workshop, process, info) {
     }
 
     if (positionPmNo == -1) {
-      if (USE_MERGED_PM_SHEET && ws.getName() === PM_RECORDS_SHEET_NAME) {
+      var isMergedGen = USE_MERGED_PM_SHEET && ws.getName() === PM_RECORDS_SHEET_NAME;
+      if (typeof appendPMRecordRow_ === "function") {
+        appendPMRecordRow_(ws, info, isMergedGen, process, workshop);
+      } else if (isMergedGen) {
         ws.appendRow(info.concat([process, workshop]));
       } else {
         ws.appendRow(info);
@@ -2509,6 +2574,7 @@ function PMgemerate(workshop, process, info) {
       }
     }
 
+    if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
     return ["OK", true];
   } catch (e) {
     return ["NO", "写入保养计划及任务出错：" + e.toString()];
@@ -2658,7 +2724,9 @@ function PMend_writeback(workshop, process, arrJsonInfo, arrInfo) {
     /*----------------查找开始的保养任务并重写记录-------------------------*/
     var position = codelist.indexOf(arrJsonInfo[0].toString());
     if (position == -1) {
-      if (isMerged) {
+      if (typeof appendPMRecordRow_ === "function") {
+        appendPMRecordRow_(ws_PM, arrJsonInfo, isMerged, process, workshop);
+      } else if (isMerged) {
         ws_PM.appendRow(arrJsonInfo.concat([process, workshop]));
       } else {
         ws_PM.appendRow(arrJsonInfo);
@@ -2672,6 +2740,7 @@ function PMend_writeback(workshop, process, arrJsonInfo, arrInfo) {
         ws_PM.getRange(position + 2, 23).setValue(workshop);
       }
     }
+    if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
     return ["OK", true];
   } catch (e) {
     return ["OK", "保养任务保存失败：" + e.toString()];
@@ -2749,7 +2818,9 @@ function uploadTableData(workshop, process, arrJsonInfo, arrInfo) {
     /*----------------查找开始的保养任务并重写记录-------------------------*/
     var position = codelist.indexOf(arrJsonInfo[0].toString());
     if (position == -1) {
-      if (isMerged) {
+      if (typeof appendPMRecordRow_ === "function") {
+        appendPMRecordRow_(ws_PM, arrJsonInfo, isMerged, process, workshop);
+      } else if (isMerged) {
         ws_PM.appendRow(arrJsonInfo.concat([process, workshop]));
       } else {
         ws_PM.appendRow(arrJsonInfo);
@@ -2763,6 +2834,7 @@ function uploadTableData(workshop, process, arrJsonInfo, arrInfo) {
         ws_PM.getRange(position + 2, 23).setValue(workshop);
       }
     }
+    if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
     return ["OK", true];
   } catch (e) {
     return ["OK", "保养任务保存失败：" + e.toString()];
@@ -4961,11 +5033,15 @@ function saveData_tasklist(data, confirmUser) {
           data["Workcenter"],
           data["任务明细"],
         ];
-        ws.appendRow(newRowData);
-        if (isMerged) {
-          var newRow = ws.getLastRow();
-          ws.getRange(newRow, 22).setValue(process);
-          ws.getRange(newRow, 23).setValue(workshop);
+        if (typeof appendPMRecordRow_ === "function") {
+          appendPMRecordRow_(ws, newRowData, isMerged, process, workshop);
+        } else {
+          ws.appendRow(newRowData);
+          if (isMerged) {
+            var newRow = ws.getLastRow();
+            ws.getRange(newRow, 22).setValue(process);
+            ws.getRange(newRow, 23).setValue(workshop);
+          }
         }
       }
     } else if (Status == "End" && rowNumber !== -1) {
@@ -5062,6 +5138,7 @@ function saveData_tasklist(data, confirmUser) {
     } else {
       return "PM No. not found";
     }
+    if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
     return "提交成功";
   } catch (e) {
     return ["Error", e.toString()];
@@ -5196,6 +5273,7 @@ function Production_Confirm_Info_Fill(data, PM_Serial_Number, PM_data) {
 
     ws.getRange(pmNoPosition, 19).setValue(imageCellContent);
 
+    if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
     return true;
   } catch (error) {
     return "Error: " + error.toString();
@@ -5616,6 +5694,7 @@ function updateStartedPMTask(data) {
     ws.getRange(rowNumber, 7).setValue(data["StartTime"]); // 更新开始时间
     ws.getRange(rowNumber, 11).setValue(data["任务明细"]); // 更新任务清单
 
+    if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
     return "更新成功";
   } catch (e) {
     Logger.log("updateStartedPMTask 错误: " + e.toString());
@@ -5723,11 +5802,17 @@ function updateTasklistForPM(data) {
         workcenter, // Workcenter
         data.updatedTasklist, // 任务明细
       ];
-      if (isMerged) {
-        newRecord.push(proc, wksp);
+      if (typeof appendPMRecordRow_ === "function") {
+        appendPMRecordRow_(ws, newRecord, isMerged, proc, wksp);
+      } else {
+        if (isMerged) {
+          while (newRecord.length < 23) newRecord.push("");
+          newRecord[21] = proc || "";
+          newRecord[22] = wksp || "";
+        }
+        ws.appendRow(newRecord);
       }
-
-      ws.appendRow(newRecord);
+      if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
       return "新保养记录已创建，并添加了临时任务！";
     } else {
       // --- 如果记录已存在，则更新现有记录 ---
@@ -5746,6 +5831,7 @@ function updateTasklistForPM(data) {
           statusCell.setValue(currentStatus + "\n" + newStatusLine);
         }
       }
+      if (typeof invalidatePMPlanWeeklyCache_ === "function") invalidatePMPlanWeeklyCache_();
       return "任务清单已成功更新！";
     }
   } catch (e) {

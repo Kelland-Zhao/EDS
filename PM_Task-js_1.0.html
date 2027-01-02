@@ -3054,38 +3054,33 @@
             let formattedDate = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
             let formattedTime = `${String(currentDate.getHours()).padStart(2, '0')}:${String(currentDate.getMinutes()).padStart(2, '0')}:${String(currentDate.getSeconds()).padStart(2, '0')}`;
 
-            $("#PmPeople").val(namesJoined);
-            $("#PmNo").val(serialNo);
-            $("#PmStatus").val("进行中/ Ongoing");
-            $("#PmStartDate").val(formattedDate);
-            $("#PmStartTime").val(formattedTime);
-            $('#PmStart').prop('disabled', true);
-            $('#PmStatus').css({
-              'background-color': '#3CB371',
-              'color': 'white',
-              'font-weight': 'bold'
-            });
-            $('#AddTemTask').prop('disabled', false);
-            $('#EditPmPeople').show();
-
-            // --- 核心修复：在更新状态后，立即重绘表格使其变为可编辑状态 ---
             const currentTasks = table_tasklist.rows().data().toArray();
-            const newHead = buildTableHead(true); // 使用 true 来构建可编辑的表头
-            showTable(newHead, currentTasks); // 使用新的表头和现有数据重绘表格
-            // --- 修复结束 ---
-
-            let task = [];
-            table_tasklist.rows().every(function () {
-              let row = this.node();
-              let rowData = this.data();
-              let taskStatusCheckbox = $(row).find('.form-check-input').prop('checked');
-              let valueAndNote = $(row).find('input[type="text"]').val();
-              task.push({
+            let task = currentTasks.map(function (rowData) {
+              return {
                 ...rowData,
-                taskStatus: taskStatusCheckbox,
-                valueAndNote: valueAndNote
-              })
+                taskStatus: Boolean(rowData && rowData.taskStatus),
+                valueAndNote: (rowData && rowData.valueAndNote !== undefined && rowData.valueAndNote !== null) ? rowData.valueAndNote : ''
+              };
             });
+
+            // 仅在后端确认落库后再更新界面状态并开放表格编辑，避免落库失败时假显示“进行中”
+            function applyPmStartedUI_() {
+              $("#PmPeople").val(namesJoined);
+              $("#PmNo").val(serialNo);
+              $("#PmStatus").val("进行中/ Ongoing");
+              $("#PmStartDate").val(formattedDate);
+              $("#PmStartTime").val(formattedTime);
+              $('#PmStart').prop('disabled', true);
+              $('#PmStatus').css({
+                'background-color': '#3CB371',
+                'color': 'white',
+                'font-weight': 'bold'
+              });
+              $('#AddTemTask').prop('disabled', false);
+              $('#EditPmPeople').show();
+              const newHead = buildTableHead(true);
+              showTable(newHead, currentTasks);
+            }
 
             if (currentStatus.includes('人员已分配') || currentStatus.includes('已添加临时任务')) {
               const submissionData = {
@@ -3102,6 +3097,7 @@
               google.script.run
                 .withSuccessHandler(function (response) {
                   if (response === "更新成功") {
+                    applyPmStartedUI_();
                     Swal.fire({ icon:'success', title:swalTitle('成功','Success'), html:swalHtml('任务已成功开始。','Task has been started successfully.'), timer:1500, showConfirmButton:false });
                   } else {
                     Swal.fire({ icon:'error', title:swalTitle('提交失败','Submission Failed'), html:swalHtml(response, response) });
@@ -3130,11 +3126,18 @@
               data["车间"] = global_data["车间"];
               data["Status"] = "Start";
 
-              let data_Submit_Result = await dataSubmit(data);
-              if (data_Submit_Result == '提交成功') {
-                alert(data_Submit_Result)
-              } else {
-                alert('提交失败')
+              try {
+                let data_Submit_Result = await dataSubmit(data);
+                if (data_Submit_Result == '提交成功') {
+                  applyPmStartedUI_();
+                  Swal.fire({ icon:'success', title:swalTitle('成功','Success'), html:swalHtml('任务已成功开始。','Task has been started successfully.'), timer:1500, showConfirmButton:false });
+                } else {
+                  const errMsg = Array.isArray(data_Submit_Result) ? data_Submit_Result.join(': ') : String(data_Submit_Result || '提交失败');
+                  Swal.fire({ icon:'error', title:swalTitle('提交失败','Submission Failed'), html:swalHtml(errMsg, errMsg) });
+                }
+              } catch (err) {
+                const errMsg = (err && err.message) ? err.message : String(err || '提交失败');
+                Swal.fire({ icon:'error', title:swalTitle('提交失败','Submission Failed'), html:swalHtml(errMsg, errMsg) });
               }
             }
           }
