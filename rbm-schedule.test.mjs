@@ -700,4 +700,63 @@ describe('方案 B：组件级范围、M3模具正则、连续跳过审批与已
     ], { DELAY_APPROVAL_DAYS: '30' }, {});
     assert.equal(plan.toInsert[0].row21[8], '=if(row()=1,"机型",IF(indirect("F"&row())="","",IFERROR(vlookup(indirect("F"&row()),\'初始设置\'!N:O,2,0),IF(LEFT(indirect("F"&row()),1)="M","Mod",""))))');
   });
+
+  it('仪表盘与排程确认实时叠加 11 表 Mold 最新类型（替换旧 自动模_季度/自动模_年度，守住5重守卫）', () => {
+    const devices = [
+      { configKey: 'E0EN0009_常规保养', machine: 'E0EN0009', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '在用', durConfig: '[80,32]' },
+      { configKey: 'H1FCS005_常规保养', machine: 'H1FCS005', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '在用', durConfig: '[80,32]' },
+      { configKey: 'E0EN0013_常规保养', machine: 'E0EN0013', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '在用', durConfig: '[80,32]' },
+      { configKey: 'E0EN0015_常规保养', machine: 'E0EN0015', workshop: 'TB1', level: '常规保养', strategyType: 'FCS & ENG', status: '在用', durConfig: '[80,32]' }
+    ];
+    const moldInfoMap = {
+      M3IM0050: { moldNo: 'M3IM0050', status: '在用', type1: '自动模动模年度保养', type2: '自动模定模年度保养', autoType: 'NA', scaleMode: '按主机大小轮切换' },
+      M1IM0058: { moldNo: 'M1IM0058', status: '在用', type1: '海天自动模动模年度保养', type2: '海天自动模定模年度保养', autoType: 'NA', scaleMode: '按奇偶轮交替' },
+      M1IM0011: { moldNo: 'M1IM0011', status: '在用', type1: '自动模动模年度保养', type2: '自动模定模年度保养', autoType: 'NA', scaleMode: '按主机大小轮切换' }
+    };
+    const staleLedger = [
+      // E0EN0009 待确认 小轮(32h) -> 应替换为 自动模动模年度保养
+      { roundId: 'E0EN0009_常规保养_03', configKey: 'E0EN0009_常规保养', rowRole: '主机', assetNo: 'E0EN0009', auxObjNo: 'E0EN0009', roundNo: 3, level: '常规保养', strategyType: 'FCS & ENG', duration: 32, effectiveDuration: 32, type1: 'ENG', type2: 'NA', autoType: '5AX', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', cancelNote: '', dynamicFlag: '' },
+      { roundId: 'E0EN0009_常规保养_03', configKey: 'E0EN0009_常规保养', rowRole: '模具', assetNo: 'M3IM0050', auxObjNo: 'M3IM0050', roundNo: 3, level: '常规保养', strategyType: 'FCS & ENG', duration: 32, effectiveDuration: 32, type1: '自动模_季度', type2: '自动模_年度', autoType: 'NA', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', execScope: '', actualTypes: '', cancelNote: '' },
+      // H1FCS005 待确认 偶轮(roundNo=4) -> 应替换为 海天自动模定模年度保养
+      { roundId: 'H1FCS005_常规保养_04', configKey: 'H1FCS005_常规保养', rowRole: '主机', assetNo: 'H1FCS005', auxObjNo: 'H1FCS005', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: 'FCS', type2: 'NA', autoType: '5AX', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', cancelNote: '', dynamicFlag: '' },
+      { roundId: 'H1FCS005_常规保养_04', configKey: 'H1FCS005_常规保养', rowRole: '模具', assetNo: 'M1IM0058', auxObjNo: 'M1IM0058', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: '自动模_季度', type2: '自动模_年度', autoType: 'NA', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', execScope: '', actualTypes: '', cancelNote: '' },
+      // E0EN0013 已排程 -> 守卫拦截，保留原值
+      { roundId: 'E0EN0013_常规保养_05', configKey: 'E0EN0013_常规保养', rowRole: '主机', assetNo: 'E0EN0013', auxObjNo: 'E0EN0013', roundNo: 5, level: '常规保养', strategyType: 'FCS & ENG', duration: 32, effectiveDuration: 32, type1: 'ENG', type2: 'NA', autoType: '5AX', d0: '2027-01-12', planDate: '2027-01-23', status: '已排程', syncStatus: '已由旧表同步(PmPlan已有排期)', cancelNote: '', dynamicFlag: '' },
+      { roundId: 'E0EN0013_常规保养_05', configKey: 'E0EN0013_常规保养', rowRole: '模具', assetNo: 'M1IM0011', auxObjNo: 'M1IM0011', roundNo: 5, level: '常规保养', strategyType: 'FCS & ENG', duration: 32, effectiveDuration: 32, type1: '自动模_季度', type2: '自动模_年度', autoType: 'NA', d0: '2027-01-12', planDate: '2027-01-23', status: '已排程', syncStatus: '已由旧表同步(PmPlan已有排期)', execScope: '', actualTypes: '', cancelNote: '' },
+      // E0EN0015 待确认但有人工 actualTypes 覆盖 -> 守卫拦截，保留原值
+      { roundId: 'E0EN0015_常规保养_04', configKey: 'E0EN0015_常规保养', rowRole: '主机', assetNo: 'E0EN0015', auxObjNo: 'E0EN0015', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: 'ENG', type2: 'NA', autoType: '5AX', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', cancelNote: '', dynamicFlag: '' },
+      { roundId: 'E0EN0015_常规保养_04', configKey: 'E0EN0015_常规保养', rowRole: '模具', assetNo: 'M1IM0011', auxObjNo: 'M1IM0011', roundNo: 4, level: '常规保养', strategyType: 'FCS & ENG', duration: 80, effectiveDuration: 80, type1: '自动模_季度', type2: '自动模_年度', autoType: 'NA', d0: '2027-01-12', planDate: '2027-01-23', status: '待确认', syncStatus: '', execScope: '本次执行', actualTypes: '自动模动模年度保养|NA|NA', cancelNote: '' }
+    ];
+
+    const model = rbm.rbmWebBuildDashboardModel_({ devices, statusRows: [], ledgerRows: staleLedger, cfg: { WRITE_TO_PMPLAN: 'FALSE' }, moldInfoMap, todayYmd: '2027-01-03' });
+    const r09 = model.pendingRounds.find(r => r.roundId === 'E0EN0009_常规保养_03');
+    assert.equal(r09.siblings[1].type1, '自动模动模年度保养');
+    assert.equal(r09.siblings[1].type2, 'NA');
+    assert.equal(r09.components.find(c => c.group === 'mold').codeTag, '自动模动模年度保养');
+
+    const rFcs = model.pendingRounds.find(r => r.roundId === 'H1FCS005_常规保养_04');
+    assert.equal(rFcs.siblings[1].type1, '海天自动模定模年度保养');
+    assert.equal(rFcs.components.find(c => c.group === 'mold').codeTag, '海天自动模定模年度保养');
+
+    const r13 = model.historyRounds.find(r => r.roundId === 'E0EN0013_常规保养_05');
+    assert.equal(r13.siblings[1].type1, '自动模_季度'); // 已排程不动
+
+    const r15 = model.pendingRounds.find(r => r.roundId === 'E0EN0015_常规保养_04');
+    assert.equal(r15.siblings[1].type1, '自动模_季度'); // 有 actualTypes 覆盖不动
+
+    // 确认提交时也实时刷新旧类型，确保 actualTypes 与 type1/2 写入最新 Mold 值
+    const configsMap = Object.fromEntries(devices.map(d => [d.configKey, d]));
+    const confRes = rbm.rbmWebApplyConfirmToLedger_(staleLedger, configsMap, {
+      roundId: 'E0EN0009_常规保养_03', needAdjust: '否', adjustScale: '不调整',
+      components: [
+        { id: 'host_auto:E0EN0009', checked: true },
+        { id: 'host_body:E0EN0009', checked: true },
+        { id: 'mold:M3IM0050', checked: true }
+      ]
+    }, planner, { DELAY_APPROVAL_DAYS: '30' }, '2027-01-03 10:00:00', moldInfoMap);
+    assert.equal(confRes.ok, true);
+    assert.equal(confRes.rows[1].type1, '自动模动模年度保养');
+    assert.equal(confRes.rows[1].type2, 'NA');
+    assert.equal(confRes.rows[1].actualTypes, '自动模动模年度保养|NA|NA');
+  });
 });

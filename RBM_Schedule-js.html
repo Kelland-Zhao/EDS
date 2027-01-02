@@ -1602,12 +1602,16 @@ function rbmRenderScopeAndPreview_(it, targetDate, effDur) {
             if (t && t.toUpperCase() !== 'NA' && candidatePool.indexOf(t) === -1) candidatePool.push(t);
           });
         }
-        if (c.moldScaleMode === '按主机大小轮切换' && Array.isArray(c.moldBaseTypes)) {
+        if ((c.moldScaleMode === '按主机大小轮切换' || c.moldScaleMode === '按奇偶轮交替') && Array.isArray(c.moldBaseTypes)) {
           var mAuto = c.moldBaseTypes[2] || 'NA';
           var mMinor = [c.moldBaseTypes[0] || 'NA', 'NA', mAuto].join('|');
           var mMajor = [c.moldBaseTypes[1] || 'NA', 'NA', mAuto].join('|');
-          typeOpts.push('<option value="' + escRbmHtml(mMinor) + '"' + (curOverrideKey === mMinor ? ' selected' : '') + '>动模：' + escRbmHtml(mMinor.replace(/\|NA/g, '')) + '</option>');
-          typeOpts.push('<option value="' + escRbmHtml(mMajor) + '"' + (curOverrideKey === mMajor ? ' selected' : '') + '>定模：' + escRbmHtml(mMajor.replace(/\|NA/g, '')) + '</option>');
+          if (mMinor !== baseKey) {
+            typeOpts.push('<option value="' + escRbmHtml(mMinor) + '"' + (curOverrideKey === mMinor ? ' selected' : '') + '>动模：' + escRbmHtml(mMinor.replace(/\|NA/g, '')) + '</option>');
+          }
+          if (mMajor !== baseKey && mMajor !== mMinor) {
+            typeOpts.push('<option value="' + escRbmHtml(mMajor) + '"' + (curOverrideKey === mMajor ? ' selected' : '') + '>定模：' + escRbmHtml(mMajor.replace(/\|NA/g, '')) + '</option>');
+          }
         }
         candidatePool.forEach(function (mt) {
           var valKey = mt + '|NA|NA';
